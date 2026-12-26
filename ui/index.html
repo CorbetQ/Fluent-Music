@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Fluent Music</title>
+<style>/*STUDIO_CSS*/
+/*EDITOR_CSS*/</style>
+</head>
+<body>
+<header>
+ <div class="brand"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M3 14Q6 1 11 13T19 12Q21 5 23 10" stroke="white" fill="none" stroke-linecap="round" stroke-width="2.6"/></svg>Fluent Music</div>
+ <button id="new" title="Nouveau projet (Ctrl + N)">Nouveau</button>
+ <button id="open" title="Ouvrir un projet .fluent (Ctrl + O)">Ouvrir</button>
+ <button id="save" title="Enregistrer le projet (Ctrl + S)">Enregistrer</button>
+ <button id="import" title="Ouvrir un fichier MIDI à la place du projet actuel">Importer MIDI</button>
+ <div id="projectName"></div>
+ <button id="help" title="Raccourcis et mode d’emploi" data-icon="question">Aide</button>
+ <button id="theme" data-icon="sun" title="Changer de thème">Clair</button>
+</header>
+<section class="panel transport" aria-label="Transport">
+ <div class="cluster">
+  <button id="sidebar" data-icon="panel" title="Afficher ou masquer la bibliothèque"></button>
+  <div class="lcd"><label for="bpm"><input id="bpm" type="number" step="0.1" min="30" max="300" aria-label="Tempo"> BPM</label><span>4/4</span></div>
+  <button id="undo" data-icon="undo" title="Annuler (Ctrl + Z)"></button>
+  <button id="redo" data-icon="redo" title="Rétablir (Ctrl + Y)"></button>
+ </div>
+ <div class="cluster center">
+  <button class="round" id="start" data-icon="rewind" title="Retour au début"></button>
+  <button class="round primary" id="play" data-icon="play" title="Lecture (Espace)"></button>
+  <button class="round" id="stop" data-icon="stop" title="Arrêt et retour au début"></button>
+  <button class="round" id="rec" data-icon="rec" title="Enregistrer les notes du clavier sur la piste sélectionnée (Ctrl + R)"></button>
+  <output id="time" title="Mesure · Temps · Double croche">01.1.1</output>
+  <button id="loop" class="selected" data-icon="loop" title="Lecture en boucle" aria-pressed="true"></button>
+ </div>
+ <div class="cluster end">
+  <div class="meter" aria-label="Niveau stéréo"><div><i></i></div><div><i></i></div></div>
+  <button id="midi" title="Exporter les notes MIDI (.mid)">MIDI</button>
+  <button id="wav" class="primary" data-icon="download" title="Exporter le mixage stéréo en WAV">Exporter WAV</button>
+ </div>
+</section>
+<main>
+ <aside class="panel" id="library">
+  <div class="title"><strong>Bibliothèque</strong><span data-icon="library"></span></div>
+  <div class="search" data-icon="search"><input id="search" placeholder="Rechercher" aria-label="Filtrer les instruments"></div>
+  <div class="cap">Instruments</div>
+  <div id="sounds"></div>
+  <div class="cap">SoundFont</div>
+  <div class="sfgroup"><button id="builtin" title="Charger la banque intégrée aux quatre timbres" data-icon="piano">Porcelaine</button>
+  <button id="sf2" data-icon="folder" title="Ouvrir une banque SoundFont .sf2 personnelle"></button></div>
+  <select id="preset" hidden aria-label="Son SoundFont"></select>
+  <div id="bankName">Banques au format .sf2</div>
+  <div id="voiceInfo"><svg viewBox="0 0 180 52" id="scope" aria-hidden="true"></svg><strong id="timbre"></strong>
+  <span>Jouer avec le clavier du PC</span><div class="keys" id="keys"></div></div>
+ </aside>
+ <section class="panel arrange" aria-label="Arrangement">
+  <div class="arrHeader">
+   <strong data-icon="arrange">Arrangement</strong>
+   <div class="length"><label for="bars">Mesures</label><input id="bars" type="number" min="1" max="64"></div>
+   <button id="copy" data-icon="copy" title="Copier la mesure sélectionnée (Ctrl + C)"></button>
+   <button id="paste" data-icon="paste" title="Coller les notes dans la mesure (Ctrl + V)"></button>
+   <button id="duplicate" data-icon="next" title="Dupliquer la mesure vers la suivante (Ctrl + D)"></button>
+   <button id="clear" data-icon="bin" title="Effacer les notes de cette mesure"></button>
+   <div class="grow"></div>
+   <button id="add" data-icon="plus" title="Ajouter une piste de clavier">Piste</button>
+   <button id="remove" data-icon="minus" title="Supprimer la piste sélectionnée"></button>
+  </div>
+  <div id="timeline">
+    <div id="board" role="group" aria-label="Mesures et paramètres des pistes"></div>
+  </div>
+  <div class="master"><span data-icon="sound">Sortie principale</span>
+   <button id="fx" aria-haspopup="dialog" title="Effet de sortie VST3 ou CLAP (F9)"><b>FX</b><span id="fxLabel">VST3 · CLAP</span></button>
+   <div class="meter"><div><i></i></div><div><i></i></div></div>
+   <label for="master" id="level">0,0 dB</label><input type="range" min="0" max="1.5" step="0.01" id="master" aria-label="Niveau principal"></div>
+ </section>
+</main>
+<div id="split" role="separator" aria-label="Hauteur de l’éditeur" aria-orientation="horizontal" tabindex="0"></div>
+<section class="panel dock">
+ <div class="tabs">
+  <button data-mode="piano" data-icon="piano" title="Piano roll (F7)">Piano roll <small>F7</small></button>
+  <button data-mode="drums" data-icon="grid" title="Séquenceur de pas (F6)">Rythme <small>F6</small></button>
+  <button data-mode="mixer" data-icon="mixer" title="Table de mixage (F8)">Console <small>F8</small></button>
+  <div class="grow"></div>
+  <span id="selection"></span>
+  <button id="previous" title="Mesure précédente" data-icon="left"></button><span id="current"></span>
+  <button id="next" title="Mesure suivante" data-icon="right"></button>
+  <button id="expand" title="Agrandir ou réduire l’éditeur" data-icon="expand"></button>
+ </div>
+ <div id="editor"></div>
+</section>
+<footer>
+ <div id="notice" role="status" aria-live="polite"></div><div class="grow"></div>
+ <span id="engine">Initialisation audio</span>
+ <button id="bridge" title="Tester les échanges audio avec la passerelle x64">Diagnostic x64</button>
+</footer>
+<dialog id="rack" aria-labelledby="fxHeading">
+ <div class="title"><strong id="fxHeading">Effet de sortie</strong><button id="fxClose" data-icon="close" title="Fermer (Échap)"></button></div>
+ <div class="fx-card">
+  <div class="fx-row">
+   <span id="fxFormat">x64</span><strong id="fxName">Aucun effet</strong>
+   <button id="fxToggle" aria-pressed="false" disabled>Activer</button>
+  </div>
+  <div id="fxStatus" role="status">Choisis un effet stéréo Windows x64.</div>
+  <div class="fx-row">
+   <label for="fxMix">Dosage de l’effet</label>
+   <input id="fxMix" type="range" min="0" max="100" step="1" value="100" disabled>
+   <output id="fxPercent" for="fxMix">100 %</output>
+  </div>
+ </div>
+ <div class="fx-row">
+  <button id="effectOpen" class="primary">Charger un effet</button>
+  <button id="effectRemove" disabled>Retirer</button>
+  <div class="grow"></div>
+  <button id="fxPlay" data-icon="play">Lecture</button>
+ </div>
+ <p>Choisis un fichier <b>.clap</b> ou <b>.vst3</b> de confiance. Pour un dossier VST3, ouvre <b>Contents\x86_64-win</b> et sélectionne le module interne.</p>
+ <p>L’effet utilise ses réglages d’origine en lecture et à l’export WAV. À la réouverture du projet, sélectionne à nouveau le fichier pour le reconnecter.</p>
+ <div class="fx-info"><span>Stéréo · 48 kHz</span><span id="fxHealth" hidden></span></div>
+</dialog>
+<dialog id="guide">
+ <div class="title"><strong>Composer avec Fluent Music</strong><button id="dismiss" data-icon="close" title="Fermer"></button></div>
+ <p>Sélectionne une mesure dans l’arrangement, puis dessine des notes dans le piano roll ou active les pas d’une batterie. Double-clique sur le nom d’une piste pour le modifier.</p>
+ <p>Dans la bibliothèque, le triangle écoute le son, le nom change l’instrument de la piste active. Le bouton Porcelaine charge quatre timbres SF2. Le dossier ouvre une banque personnelle. Les pistes SF2 partagent le même son. Seules les banques personnelles sont à rouvrir manuellement.</p>
+ <dl>
+ <dt>Espace · Ctrl + R</dt><dd>Lire ou mettre en pause · Enregistrer les notes jouées au clavier, sur la grille au 1/16</dd>
+ <dt>A Z E R T Y U I</dt><dd>Touches blanches en AZERTY, ou Q W E R T Y U I en QWERTY</dd>
+ <dt>Ctrl + C / V / D</dt><dd>Copier, coller ou dupliquer une mesure de la piste sélectionnée</dd>
+ <dt>Ctrl + Z / Y</dt><dd>Annuler ou rétablir les modifications</dd>
+ <dt>Ctrl + / − / 0</dt><dd>Agrandir, réduire ou réinitialiser l’interface</dd>
+ <dt>F6 · F7 · F8</dt><dd>Rythme · Piano roll · Console</dd>
+ <dt>F9</dt><dd>Ouvrir l’effet VST3 ou CLAP de la sortie principale</dd>
+ <dt>Ctrl + S / O</dt><dd>Enregistrer ou ouvrir un projet au format .fluent</dd>
+ </dl>
+ <p>Version de développement · 4/4 · 64 mesures · 32 pistes · WAV stéréo 48 kHz / 16 bits · MIDI 0 et 1 à tempo fixe. La passerelle teste l’audio entre les deux architectures. L’hébergement des plugins reste à développer.</p>
+</dialog>
+<script>/*CHECK*/
+window.addEventListener("error",function(e){ if(window.checkMode) window.chrome.webview.postMessage({type:"check",ok:false,error:e.message,line:e.lineno}); });
+/*EDITOR_JS*/
+</script>
+<script>/*STUDIO_JS*/</script>
+</body></html>

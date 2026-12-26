@@ -1,0 +1,11 @@
+/target/
+/dist/
+*.pdb
+*.fluent.bak
+*.pfx
+*.p12
+*.key
+*.cer
+*.msix
+__pycache__/
+.env

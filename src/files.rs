@@ -1,0 +1,142 @@
+use crate::model::{Project, Session};
+use rustysynth::SoundFont;
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+pub fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let f = File::open(path).map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    const MAX: u64 = 16 * 1024 * 1024;
+    f.take(MAX + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > MAX as usize {
+        return Err("Fichier supérieur à 16 Mio.".into());
+    }
+    Ok(data)
+}
+pub fn parse(data: &[u8]) -> Result<Session, String> {
+    let mut doc: Session =
+        serde_json::from_slice(data).map_err(|e| format!("Projet illisible. {e}"))?;
+    if doc.version != 1 {
+        return Err("Version de projet non prise en charge.".into());
+    }
+    // Project data never grants permission to access a path on the computer.
+    if let Some(r) = &mut doc.font {
+        r.file = r.file.file_name().ok_or("Référence SF2 vide.")?.into();
+    }
+    if let Some(fx) = &doc.effect {
+        if fx.mix > 100
+            || fx.name.len() > 1024
+            || fx.file.len() > 1024
+            || fx.file.contains(['/', '\\', ':'])
+            || fx.file.is_empty()
+        {
+            return Err("Référence d’effet non valide.".into());
+        }
+    }
+    doc.project.validate()?;
+    Ok(doc)
+}
+pub fn internal_bank() -> Result<Arc<SoundFont>, String> {
+    let mut data = &include_bytes!("../assets/Porcelaine.sf2")[..];
+    SoundFont::new(&mut data)
+        .map(Arc::new)
+        .map_err(|e| e.to_string())
+}
+pub fn bank(path: &Path) -> Result<Arc<SoundFont>, String> {
+    let f = File::open(path).map_err(|e| e.to_string())?;
+    if f.metadata().map_err(|e| e.to_string())?.len() > 256 * 1024 * 1024 {
+        return Err("La banque dépasse les 256 Mio acceptés par cette version.".into());
+    }
+    let mut src = BufReader::new(f);
+    let sound = std::panic::catch_unwind(move || SoundFont::new(&mut src))
+        .map_err(|_| "Structure SoundFont invalide.")?
+        .map_err(|e| e.to_string())?;
+    if sound.get_presets().is_empty() {
+        return Err("La banque ne contient aucun son.".into());
+    }
+    Ok(Arc::new(sound))
+}
+
+// Always finish and sync the adjacent temporary file before replacing the old version.
+pub fn write(
+    path: &Path,
+    action: impl FnOnce(&mut BufWriter<File>) -> Result<(), String>,
+) -> Result<(), String> {
+    let filename = path
+        .file_name()
+        .ok_or("Nom de fichier vide.")?
+        .to_string_lossy();
+    let tmp = path.with_file_name(format!(".{filename}.{}.tmp", std::process::id()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut out = BufWriter::new(file);
+        action(&mut out)?;
+        out.flush().map_err(|e| e.to_string())?;
+        out.get_ref().sync_all().map_err(|e| e.to_string())?;
+        drop(out);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+pub fn save(
+    path: &Path,
+    project: &Project,
+    font: Option<crate::model::FontRef>,
+    effect: Option<crate::model::EffectRef>,
+) -> Result<(), String> {
+    project.validate()?;
+    let session = Session {
+        version: 1,
+        project: project.clone(),
+        font,
+        effect,
+    };
+    write(path, |out| {
+        serde_json::to_writer(out, &session).map_err(|e| e.to_string())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_fx_is_a_label_and_mix_only() {
+        let session = br#"{"version":1,"project":{"bars":1,"bpm":120,"master":1,"tracks":[{"name":"Test","volume":1,"pan":0,"mute":false,"solo":false,"instrument":"keys","notes":[]}]},"effect":{"file":"demo.clap","name":"Fluent","mix":72,"enabled":true}}"#;
+        let doc = parse(session).unwrap();
+        let fx = doc.effect.unwrap();
+        assert_eq!(fx.wet(), 0.72);
+        assert_eq!(fx.file, "demo.clap");
+        let text = std::str::from_utf8(session).unwrap();
+        for path in ["../demo.clap", r"C:\\demo.clap", ""] {
+            assert!(parse(text.replace("demo.clap", path).as_bytes()).is_err());
+        }
+        assert!(parse(text.replace("72", "101").as_bytes()).is_err());
+    }
+    #[test]
+    fn interrupted_write_retains_project() {
+        let path = std::env::temp_dir().join(format!(
+            "fluent-{}-roundtrip-test.fluent",
+            std::process::id()
+        ));
+        let p:Project=serde_json::from_str(r#"{"bpm":100,"bars":2,"tracks":[{"name":"Test","instrument":"pad","notes":[{"pitch":62,"step":1,"length":2,"velocity":60}],"mute":false,"solo":false,"pan":0,"volume":0.65}],"master":0.8}"#).unwrap();
+        save(&path, &p, None, None).unwrap();
+        assert!(write(&path, |w| {
+            w.write_all(b"broken").unwrap();
+            Err("interruption".into())
+        })
+        .is_err());
+        assert_eq!(parse(&read(&path).unwrap()).unwrap().project, p);
+        std::fs::remove_file(&path).unwrap();
+    }
+}
