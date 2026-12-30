@@ -310,6 +310,7 @@ impl Song {
                         let t = self.tracks.len();
                         parts.insert(key, t);
                         self.tracks.push(Track {
+                            uid: 0,
                             name: String::new(),
                             instrument: instrument.into(),
                             volume: volume[ch],
@@ -374,6 +375,7 @@ impl Song {
                 return Err(TOO_MANY.into());
             }
             self.tracks.push(Track {
+                uid: 0,
                 name: String::new(),
                 instrument: label.into(),
                 volume: 1.0,
@@ -469,6 +471,7 @@ mod tests {
 
     fn track(instrument: &str, pitch: u8) -> Track {
         Track {
+            uid: 0,
             instrument: instrument.into(),
             name: format!("Essai · {instrument}"),
             volume: 0.8,

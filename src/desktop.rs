@@ -74,6 +74,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 fn markup(check: bool) -> String {
     include_str!("../ui/index.html")
+        .replace("/*RACK_CSS*/", include_str!("../ui/rack.css"))
+        .replace("/*RACK_JS*/", include_str!("../ui/rack.js"))
         .replace("/*STUDIO_CSS*/", include_str!("../ui/studio.css"))
         .replace("/*EDITOR_CSS*/", include_str!("../ui/editor.css"))
         .replace("/*EDITOR_JS*/", include_str!("../ui/editor.js"))

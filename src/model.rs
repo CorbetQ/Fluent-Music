@@ -10,6 +10,8 @@ pub struct Project {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Track {
+    #[serde(default)]
+    pub uid: u32,
     pub name: String,
     pub instrument: String,
     pub volume: f32,
@@ -40,6 +42,7 @@ pub struct EffectRef {
     pub mix: u8,
     pub enabled: bool,
 }
+#[cfg(test)]
 impl EffectRef {
     pub fn wet(&self) -> f32 {
         if self.enabled {
@@ -56,6 +59,94 @@ pub struct Session {
     pub font: Option<FontRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<EffectRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<Slot>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Point {
+    pub step: u32,
+    pub value: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Parameter {
+    pub id: u32,
+    pub name: String,
+    pub value: f64,
+    #[serde(default)]
+    pub points: Vec<Point>,
+}
+impl Parameter {
+    pub fn at(&self, step: f64) -> f64 {
+        let n = self.points.partition_point(|p| f64::from(p.step) <= step);
+        if n == 0 {
+            return self.points.first().map_or(self.value, |p| p.value);
+        }
+        let start = &self.points[n - 1];
+        if let Some(end) = self.points.get(n) {
+            let t = (step - start.step as f64) / (end.step - start.step) as f64;
+            start.value + (end.value - start.value) * t
+        } else {
+            start.value
+        }
+    }
+    pub fn valid(&self) -> bool {
+        self.name.len() <= 1024
+            && (0.0..=1.0).contains(&self.value)
+            && self.points.len() <= 1024
+            && self
+                .points
+                .iter()
+                .all(|p| p.step < 1024 && (0.0..=1.0).contains(&p.value))
+            && self.points.windows(2).all(|p| p[0].step < p[1].step)
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: u32,
+    pub bus: u32,
+    pub instrument: bool,
+    pub file: String,
+    pub name: String,
+    pub mix: u8,
+    pub enabled: bool,
+    pub params: Vec<Parameter>,
+}
+impl Slot {
+    pub fn wet(&self) -> f32 {
+        if self.enabled {
+            self.mix as f32 / 100.
+        } else {
+            0.
+        }
+    }
+}
+pub fn validate_slots(slots: &[Slot], project: &Project) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    let mut instruments = std::collections::HashSet::new();
+    let mut total = 0usize;
+    if slots.len() > 16 {
+        return Err("Limite de 16 modules par projet.".into());
+    }
+    for s in slots {
+        let mut params = std::collections::HashSet::new();
+        total += s.params.iter().map(|p| p.points.len()).sum::<usize>();
+        if s.id == 0
+            || !ids.insert(s.id)
+            || s.mix > 100
+            || s.name.len() > 1024
+            || s.file.is_empty()
+            || s.file.len() > 1024
+            || s.file.contains(['/', '\\', ':'])
+            || (s.bus != 0 && !project.tracks.iter().any(|t| t.uid == s.bus))
+            || (s.instrument && (s.bus == 0 || !instruments.insert(s.bus)))
+            || total > 32768
+            || s.params.len() > 256
+            || s.params.iter().any(|p| !p.valid() || !params.insert(p.id))
+        {
+            return Err("Chaîne de plugins ou courbe d’automatisation invalide.".into());
+        }
+    }
+    Ok(())
 }
 impl Project {
     pub fn validate(&self) -> Result<(), String> {
@@ -65,6 +156,14 @@ impl Project {
             || !(0.0..=1.5).contains(&self.master)
         {
             return Err("Projet non valide. Limites actuelles de 1 à 64 mesures, 30 à 300 BPM et 1 à 32 pistes.".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        if self
+            .tracks
+            .iter()
+            .any(|t| t.uid != 0 && !seen.insert(t.uid))
+        {
+            return Err("Identifiant de piste dupliqué.".into());
         }
         let mut count = 0;
         for t in &self.tracks {
@@ -103,6 +202,7 @@ mod tests {
             bars: 1,
             master: 1.,
             tracks: vec![Track {
+                uid: 0,
                 name: "a".into(),
                 instrument: "pad".into(),
                 mute: false,

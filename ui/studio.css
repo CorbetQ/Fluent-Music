@@ -19,7 +19,7 @@ body {
   --active: #334c84;
   --edge: inset 0 1px 0 #ffffff0b, 0 2px 6px #0001;
   --dock: 33vh;
-  --tracks: 240px;
+  --tracks: 270px;
   background: var(--bg);
   color: var(--text);
   margin: 0;
@@ -699,59 +699,6 @@ aside > * {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-#rack {
-  width: min(478px, 82vw);
-}
-.fx-card {
-  background: var(--well);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 14px;
-  margin: 15px 0;
-}
-.fx-row,
-.fx-info {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-.fx-info {
-  justify-content: space-between;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-}
-#fxFormat {
-  font-weight: 700;
-  background: var(--active);
-  padding: 2px 7px;
-  border-radius: 6px;
-}
-#fxName {
-  font-size: 15px;
-  flex: 1;
-}
-#fxStatus {
-  margin: 6px 0 16px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-#fxStatus.err {
-  color: var(--text);
-  font-weight: 600;
-}
-#fxMix {
-  flex: 1;
-  min-width: 60px;
-}
-#fxPercent {
-  min-width: 45px;
-  text-align: right;
-}
-#rack p {
-  margin: 14px 0;
-  color: var(--muted);
-}
 .master .meter div {
   height: 3px;
 }
@@ -900,7 +847,7 @@ dt {
 }
 @media (max-width: 1110px) {
   body {
-    --tracks: 216px;
+    --tracks: 244px;
   }
   .cluster.end .meter {
     display: none;
@@ -959,7 +906,7 @@ dt {
     padding: 5px;
   }
   body {
-    --tracks: 182px;
+    --tracks: 209px;
   }
   .track .vol {
     min-width: 40px;

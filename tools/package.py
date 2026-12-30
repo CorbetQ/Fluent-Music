@@ -9,7 +9,7 @@ DIST = ROOT / "dist"
 
 def package():
     entries = {}
-    for name, machine in [("Fluent-Music.exe", 0xAA64), ("fluent-bridge.exe", 0x8664)]:
+    for name, machine in [("Fluent-Music.exe", 0xAA64), ("fluent-bridge.exe", 0x8664), ("VST3/Fluent Demo.vst3", 0x8664), ("CLAP/Fluent Demo.clap", 0x8664)]:
         path = DIST / name
         raw = path.read_bytes()
         offset = unpack_from("<I", raw, 60)[0]
@@ -27,7 +27,7 @@ def package():
             if path.is_file() and path.suffix in {".rs", ".ps1", ".py", ".sf2", ".html", ".js", ".css", ".svg", ".png", ".xml"}:
                 entries["sources/" + path.relative_to(ROOT).as_posix()] = path
 
-    dest = DIST / "Fluent-Music-0.2.0-Windows-ARM64.zip"
+    dest = DIST / "Fluent-Music-0.3.0-Windows-ARM64.zip"
     with ZipFile(dest, "w", ZIP_DEFLATED, compresslevel=8) as archive:
         for name, path in entries.items():
             archive.write(path, name)

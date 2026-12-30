@@ -12,8 +12,7 @@ use std::{
 use windows::Win32::{Media::Audio::*, System::Com::*};
 pub const RATE: u32 = 48_000;
 pub enum Command {
-    Effect(Option<Box<crate::effect::Live>>),
-    Wet(f32),
+    Router(Option<Box<crate::graph::Router>>),
     Project(Arc<Project>),
     Preview(Arc<Project>),
     Font(Option<PreparedSoundFont>),
@@ -30,6 +29,8 @@ pub struct Meter {
     pub right: AtomicU32,
     pub buffer_frames: AtomicU32,
     pub stream_latency_us: AtomicU64,
+    #[cfg(test)]
+    pub rendered: AtomicU64,
 }
 pub struct Output {
     pub tx: Sender<Command>,
@@ -50,7 +51,6 @@ impl Output {
                     return;
                 }
                 let mut synth = Engine::new(RATE);
-                let mut fx = None;
                 let mut preview = Engine::new(RATE);
                 preview.set_looping(false);
                 let (retire, retired) = mpsc::channel::<PreparedSoundFont>();
@@ -62,7 +62,6 @@ impl Output {
                 loop {
                     match stream(
                         &rx,
-                        &mut fx,
                         &mut synth,
                         &mut preview,
                         &published,
@@ -73,7 +72,7 @@ impl Output {
                         Err(err) => {
                             let _ = events_tx.send(format!("Sortie indisponible · {err}"));
                             for _ in 0..50 {
-                                if !commands(&rx, &mut fx, &mut synth, &mut preview, &retire) {
+                                if !commands(&rx, &mut synth, &mut preview, &retire) {
                                     CoUninitialize();
                                     return;
                                 }
@@ -90,19 +89,13 @@ impl Output {
 }
 fn commands(
     rx: &Receiver<Command>,
-    fx: &mut Option<Box<crate::effect::Live>>,
     s: &mut Engine,
     preview: &mut Engine,
     retire: &Sender<PreparedSoundFont>,
 ) -> bool {
     for _ in 0..128 {
         match rx.try_recv() {
-            Ok(Command::Effect(host)) => *fx = host,
-            Ok(Command::Wet(wet)) => {
-                if let Some(host) = fx.as_mut() {
-                    host.wet = wet;
-                }
-            }
+            Ok(Command::Router(router)) => s.router = router,
             Ok(Command::Project(p)) => s.set_project(p),
             Ok(Command::Preview(p)) => {
                 preview.set_project(p);
@@ -127,7 +120,6 @@ fn commands(
 }
 unsafe fn stream(
     rx: &Receiver<Command>,
-    fx: &mut Option<Box<crate::effect::Live>>,
     s: &mut Engine,
     preview: &mut Engine,
     meter: &Meter,
@@ -167,16 +159,22 @@ unsafe fn stream(
     let _ = events.send(String::new());
     let mut peaks = [0.0_f32; 2];
     let mut buffer = vec![0.0_f32; size as usize * 2];
-    while commands(rx, fx, s, preview, retire) {
-        let n = size.saturating_sub(client.GetCurrentPadding()?);
+    while commands(rx, s, preview, retire) {
+        // Shared-mode devices can release ~480 frames in one 10 ms burst.
+        // Pace plugin submissions so the first reply has time to arrive before
+        // we consume the fourth block. Keep extra room to catch up after stalls.
+        let free = size.saturating_sub(client.GetCurrentPadding()?);
+        let routed = s.router.is_some();
+        let n = if routed {
+            free.min(crate::effect::FRAMES as u32)
+        } else {
+            free
+        };
         if n > 0 {
             // WASAPI guarantees a writable interleaved buffer until ReleaseBuffer.
             let dst =
                 std::slice::from_raw_parts_mut(sink.GetBuffer(n)? as *mut f32, n as usize * 2);
             s.render(dst);
-            if let Some(host) = fx.as_mut() {
-                host.render(dst);
-            }
             preview.render(&mut buffer[..dst.len()]);
             for (sample, add) in dst.iter_mut().zip(&buffer) {
                 *sample = (*sample + add).clamp(-1., 1.);
@@ -189,11 +187,21 @@ unsafe fn stream(
                     .fold(peaks[channel] * 0.89, |p, x| p.max(x.abs()));
             }
             sink.ReleaseBuffer(n, 0)?;
+            #[cfg(test)]
+            meter.rendered.fetch_add(n.into(), Relaxed);
             meter.step.store(s.step().to_bits(), Relaxed);
             meter.left.store(peaks[0].to_bits(), Relaxed);
             meter.right.store(peaks[1].to_bits(), Relaxed);
         }
-        thread::sleep(Duration::from_millis(2));
+        if routed && free > n {
+            thread::sleep(Duration::from_micros(if free > size / 2 {
+                400
+            } else {
+                1450
+            }));
+        } else {
+            thread::sleep(Duration::from_millis(2));
+        }
     }
     client.Stop()
 }

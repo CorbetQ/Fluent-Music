@@ -20,7 +20,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
 pub fn parse(data: &[u8]) -> Result<Session, String> {
     let mut doc: Session =
         serde_json::from_slice(data).map_err(|e| format!("Projet illisible. {e}"))?;
-    if doc.version != 1 {
+    if !(1..=2).contains(&doc.version) {
         return Err("Version de projet non prise en charge.".into());
     }
     // Project data never grants permission to access a path on the computer.
@@ -38,6 +38,7 @@ pub fn parse(data: &[u8]) -> Result<Session, String> {
         }
     }
     doc.project.validate()?;
+    crate::model::validate_slots(&doc.slots, &doc.project)?;
     Ok(doc)
 }
 pub fn internal_bank() -> Result<Arc<SoundFont>, String> {
@@ -93,14 +94,16 @@ pub fn save(
     path: &Path,
     project: &Project,
     font: Option<crate::model::FontRef>,
-    effect: Option<crate::model::EffectRef>,
+    slots: Vec<crate::model::Slot>,
 ) -> Result<(), String> {
     project.validate()?;
+    crate::model::validate_slots(&slots, project)?;
     let session = Session {
-        version: 1,
+        version: 2,
         project: project.clone(),
         font,
-        effect,
+        effect: None,
+        slots,
     };
     write(path, |out| {
         serde_json::to_writer(out, &session).map_err(|e| e.to_string())
@@ -130,7 +133,7 @@ mod tests {
             std::process::id()
         ));
         let p:Project=serde_json::from_str(r#"{"bpm":100,"bars":2,"tracks":[{"name":"Test","instrument":"pad","notes":[{"pitch":62,"step":1,"length":2,"velocity":60}],"mute":false,"solo":false,"pan":0,"volume":0.65}],"master":0.8}"#).unwrap();
-        save(&path, &p, None, None).unwrap();
+        save(&path, &p, None, vec![]).unwrap();
         assert!(write(&path, |w| {
             w.write_all(b"broken").unwrap();
             Err("interruption".into())

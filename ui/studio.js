@@ -36,6 +36,13 @@
     piano: "M2 5h20v14H2zm5 0v14M12 5v14m5-14v14M6 5v7h2V5m8 0v7h2V5",
     expand: "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6",
     close: "M6 6l12 12M6 18 18 6",
+    plugin: "M8 3v5m8-5v5M5 8h14v4a7 7 0 0 1-14 0zM12 19v3",
+    refresh: "M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6m6 5a8 8 0 0 1-14 4l-2-3m0 6v-6h6",
+    up: "M5 15l7-7 7 7",
+    down: "M5 9l7 7 7-7",
+    power: "M12 2v10M6 5a9 9 0 1 0 12 0",
+    pin: "M8 3h8v4l-4 4-4-4zM12 11v10M3 16h6m6 0h6",
+    pop: "M11 5H4v15h15v-7m1-9-9 9m2-9h7v7",
   };
   function icon(el, key) {
     el.querySelector("svg")?.remove();
@@ -58,7 +65,27 @@
     sf2: "SoundFont",
   };
   const pitches = { kick: 36, snare: 38, hat: 42, bass: 40 };
+  // Les bus survivent au changement de nom, au déplacement et à l’annulation.
+  let nextUid = 1;
+  function freeUid(reserved = new Set()) {
+    while (reserved.has(nextUid)) nextUid = (nextUid % 0xffffffff) + 1;
+    const uid = nextUid;
+    nextUid = (nextUid % 0xffffffff) + 1;
+    return uid;
+  }
+  function ensureUids(tracks) {
+    const reserved = new Set(tracks.map((t) => t.uid)),
+      seen = new Set();
+    for (const t of tracks) {
+      if (!Number.isInteger(t.uid) || t.uid < 1 || t.uid > 0xffffffff || seen.has(t.uid)) {
+        t.uid = freeUid(reserved);
+        reserved.add(t.uid);
+      }
+      seen.add(t.uid);
+    }
+  }
   const trackFor = (k) => ({
+    uid: freeUid(),
     instrument: k,
     name: instruments[k],
     notes: [],
@@ -94,6 +121,21 @@
     zoom = 1;
   const track = () => project.tracks[trackIndex];
   const color = (i) => palette[i % palette.length];
+  const rack = window.createFluentRack({
+    icon,
+    post,
+    notify,
+    releaseKeys,
+    play,
+    project: () => project,
+    playing: () => playing,
+    position: () => position,
+    markDirty() {
+      dirty = true;
+      $("projectName").textContent = "●  " + name;
+    },
+  });
+  const playsDrum = (t) => isDrum(t) && !rack.instrument(t.uid);
   const snapshot = () => JSON.stringify({ project, trackIndex, bar, mode });
   // A basic, editable drum grid to check the kit. Nothing plays until the user presses Play.
   for (let m = 0; m < project.bars; m++) {
@@ -155,8 +197,18 @@
   function history(src, dst) {
     if (!src.length) return;
     releaseKeys();
+    const previous = JSON.parse(src.at(-1));
+    const restoredIds = new Set(previous.project.tracks.map((t) => t.uid));
+    if (
+      project.tracks.some((t) => !restoredIds.has(t.uid) && rack.hasSlots(t.uid)) &&
+      !confirm(
+        "Cette opération supprimera une piste et ses plugins. Les plugins ne pourront pas être restaurés. Continuer ?",
+      )
+    )
+      return;
     dst.push(snapshot());
-    ({ project, trackIndex, bar, mode } = JSON.parse(src.pop()));
+    src.pop();
+    ({ project, trackIndex, bar, mode } = previous);
     changed();
   }
   function audition(index, pitch, velocity = 102) {
@@ -256,7 +308,8 @@
       icon(play, "play");
     }
     $("timbre").textContent =
-      track().instrument === "sf2" ? (bank?.name ?? "Banque manquante") : instruments[track().instrument];
+      rack.instrument(track().uid)?.name ??
+      (track().instrument === "sf2" ? (bank?.name ?? "Banque manquante") : instruments[track().instrument]);
     const scope = $("scope");
     scope.innerHTML = Array.from({ length: 6 }, (_, i) => {
       const line = Array.from({ length: 181 }, (_, x) => {
@@ -313,7 +366,7 @@
       b.dataset.focus = "r" + m;
     }
     const header = div(root, "stripHead");
-    header.innerHTML = `<strong>${project.tracks.length} pistes</strong><span>Muet · Solo · Gain</span>`;
+    header.innerHTML = `<strong>${project.tracks.length} pistes</strong><span>FX · Muet · Solo · Gain</span>`;
     project.tracks.forEach((t, i) => {
       const lane = div(root, "lane" + (i === trackIndex ? " active" : ""));
       lane.style.setProperty("--shade", color(i));
@@ -351,6 +404,7 @@
         if (notes.length) drawClip(b, notes, t, i, m);
       });
       const row = div(root, "track" + (i === trackIndex ? " active" : ""));
+      row.dataset.bus = t.uid;
       row.style.setProperty("--shade", color(i));
       button(row, String(i + 1), "Écouter " + t.name, () => audition(i, pitches[t.instrument] ?? 60), "num");
       const pick = button(
@@ -364,6 +418,9 @@
         "name",
       );
       pick.dataset.focus = "t" + i;
+      const plug = button(row, "FX", "Plugins · " + t.name, () => rack.open(t.uid), "track-fx");
+      plug.dataset.focus = "fx" + i;
+      plug.setAttribute("aria-haspopup", "dialog");
       for (const [field, caption, title] of [
         ["mute", "M", "Muet"],
         ["solo", "S", "Solo"],
@@ -436,6 +493,7 @@
     );
     library();
     board();
+    rack.annotate();
     drawEditor($("editor"), {
       project,
       trackIndex,
@@ -491,6 +549,7 @@
     $("time").textContent =
       `${String(Math.floor(s / 16) + 1).padStart(2, "0")}.${(Math.floor(s / 4) % 4) + 1}.${(s % 4) + 1}`;
     editorPlayhead(playing ? s : -1);
+    rack.cursor();
   }
   function play(flag) {
     if (!flag) {
@@ -528,7 +587,7 @@
     $("theme").textContent = light ? "Sombre" : "Clair";
     icon($("theme"), light ? "moon" : "sun");
   }
-  function reset(p, title, modified, missing) {
+  function reset(p, title, modified, missing, plugins) {
     stop();
     bank = null;
     clipboard = null;
@@ -541,6 +600,8 @@
     name = title;
     dirty = modified;
     project = p;
+    ensureUids(project.tracks);
+    rack.reset(plugins);
     trackIndex = bar = 0;
     mode = isDrum(track()) ? "drums" : "piano";
     sync();
@@ -578,25 +639,16 @@
         }
         break;
       case "fx":
-        releaseKeys();
-        $("rack").showModal();
-        $("effectOpen").focus();
+        rack.open(0);
+        break;
+      case "trackRack":
+        rack.open(track().uid);
         break;
       case "fxClose":
         $("rack").close();
         break;
       case "fxPlay":
         play(!playing);
-        break;
-      case "effectOpen":
-      case "effectRemove":
-        post(action === "effectRemove" && $("effectOpen").disabled ? "effectCancel" : action);
-        break;
-      case "fxToggle":
-        post("effectSet", {
-          enabled: $("fxToggle").getAttribute("aria-pressed") !== "true",
-          mix: +$("fxMix").value,
-        });
         break;
       case "wav":
       case "midi":
@@ -659,6 +711,7 @@
         if (project.tracks.length < 32)
           mutate(() => {
             project.tracks.push(trackFor("keys"));
+            ensureUids(project.tracks);
             trackIndex = project.tracks.length - 1;
             mode = "piano";
           });
@@ -667,7 +720,11 @@
       case "remove":
         if (
           project.tracks.length > 1 &&
-          (!track().notes.length || confirm("Supprimer la piste et ses notes ?"))
+          (rack.hasSlots(track().uid)
+            ? confirm(
+                "Supprimer cette piste, ses notes et ses plugins ? Les plugins ne pourront pas être restaurés par l’annulation.",
+              )
+            : !track().notes.length || confirm("Supprimer la piste et ses notes ?"))
         ) {
           releaseKeys();
           mutate(() => {
@@ -700,20 +757,13 @@
         break;
     }
   }
-  all("button[id]").forEach((b) => {
+  all("button[id]:not(#rack *)").forEach((b) => {
     b.onclick = () => run(b.id);
   });
   all("[data-mode]").forEach((b) => {
     b.onclick = () => switchMode(b.dataset.mode);
   });
   $("preset").onchange = () => post("preset", { index: $("preset").selectedIndex });
-  $("fxMix").oninput = () => {
-    $("fxPercent").textContent = $("fxMix").value + " %";
-    post("effectSet", {
-      mix: +$("fxMix").value,
-      enabled: $("fxToggle").getAttribute("aria-pressed") === "true",
-    });
-  };
   $("search").oninput = library;
   $("bpm").onchange = () =>
     mutate(() => {
@@ -770,7 +820,7 @@
   ];
   function keyDown(offset) {
     if (activeKeys.has(offset)) return;
-    const pitch = isDrum(track())
+    const pitch = playsDrum(track())
       ? pitches[track().instrument]
       : (track().instrument === "bass" ? 36 : 60) + offset;
     activeKeys.set(offset, {
@@ -790,7 +840,7 @@
     if (k.step === null || !project.tracks[k.index]) return;
     mutate(() => {
       const t = project.tracks[k.index];
-      const length = isDrum(t) ? 1 : clamp(Math.round(position - k.step), 1, project.bars * 16 - k.step);
+      const length = playsDrum(t) ? 1 : clamp(Math.round(position - k.step), 1, project.bars * 16 - k.step);
       t.notes = t.notes.filter((n) => !(n.step === k.step && n.pitch === k.pitch));
       t.notes.push({ step: k.step, length, pitch: k.pitch, velocity: 106 });
     });
@@ -826,7 +876,7 @@
     if (e.defaultPrevented || $("guide").open || $("rack").open) return;
     if (e.key === "F9") {
       e.preventDefault();
-      if (!e.repeat) run("fx");
+      if (!e.repeat) run(e.shiftKey ? "fx" : "trackRack");
       return;
     }
     if (e.target.matches("input:not([type=range]),select,textarea")) {
@@ -896,74 +946,10 @@
     $("preset").replaceChildren(...m.presets.map((x, i) => new Option(x, i, i === m.index, i === m.index)));
     $("preset").hidden = false;
   }
-  function showEffect(m) {
-    const fx = m.effect;
-    const on = !!fx?.enabled;
-    const active = on && m.connected;
-    const label = fx?.name || "Aucun effet";
-    $("fxLabel").textContent = m.loading
-      ? "Chargement…"
-      : !fx
-        ? "VST3 · CLAP"
-        : !m.connected
-          ? "À relier · " + label
-          : !on
-            ? "Inactif · " + label
-            : label + " · " + fx.mix + " %";
-    $("fx").classList.toggle("selected", !!active);
-    $("fx").title = $("fxLabel").textContent + " · Effet de sortie (F9)";
-    $("fxFormat").textContent = fx ? fx.file.split(".").pop().toUpperCase().slice(0, 5) : "x64";
-    $("fxName").textContent = label;
-    $("fxName").title = fx?.file || label;
-    $("fxToggle").disabled = !fx || m.loading;
-    $("fxToggle").classList.toggle("selected", on);
-    $("fxToggle").textContent = on ? "Désactiver" : "Activer";
-    $("fxToggle").setAttribute("aria-pressed", String(on));
-    $("fxToggle").setAttribute("aria-label", "Effet activé");
-    $("effectOpen").textContent = m.loading
-      ? "Chargement…"
-      : !fx
-        ? "Charger un effet"
-        : m.connected
-          ? "Remplacer"
-          : "Relier le fichier";
-    $("effectOpen").disabled = m.loading;
-    $("effectRemove").disabled = !fx && !m.loading;
-    $("effectRemove").textContent = m.loading ? "Annuler" : "Retirer";
-    $("fxMix").disabled = !fx || m.loading;
-    if (!$("fxMix").matches(":active")) $("fxMix").value = fx?.mix ?? 100;
-    $("fxPercent").textContent = $("fxMix").value + " %";
-    $("fxHealth").hidden = !m.connected;
-    $("fxHealth").textContent = m.connected
-      ? "x64 · 1 024 trames · " + m.missed + " blocs en retard"
-      : "Passerelle x64";
-    $("fxStatus").textContent =
-      m.error ||
-      (m.loading
-        ? "Initialisation dans la passerelle x64…"
-        : !fx
-          ? "Choisis un effet stéréo Windows x64."
-          : !m.connected
-            ? "Fichier à relier · " + fx.file
-            : !on
-              ? "Signal d’origine · Effet désactivé"
-              : "En service · " + fx.file);
-    $("fxStatus").classList.toggle("err", !!m.error);
-    if (m.changed) {
-      dirty = true;
-      $("projectName").textContent = "●  " + name;
-      notify(fx ? "Effet de sortie · " + $("fxLabel").textContent : "Effet retiré.");
-    }
-    if (m.error) notify(m.error, true);
-    else if (fx && !m.connected && !m.loading) notify("Effet à relier · " + fx.file + " · F9", true);
-  }
   window.chrome.webview.addEventListener("message", (e) => {
     const m = e.data;
     if (m.type === "meter") {
-      if ($("rack").open && !$("fxHealth").hidden && $("fxHealth").dataset.missed !== String(m.missed)) {
-        $("fxHealth").dataset.missed = String(m.missed);
-        $("fxHealth").textContent = "x64 · 1 024 trames · " + m.missed + " blocs en retard";
-      }
+      rack.health(m.missed);
       position = m.step;
       if (!looping && playing && position >= project.bars * 16) play(false);
       drawHead();
@@ -982,8 +968,12 @@
           (m.latency_us
             ? " · Délai du flux annoncé par Windows : " + (m.latency_us / 1000).toFixed(1) + " ms"
             : "");
-    } else if (m.type === "effect") {
-      showEffect(m);
+    } else if (m.type === "rack") {
+      const before = rack.instrument(track().uid)?.name;
+      rack.accept(m);
+      if (before !== rack.instrument(track().uid)?.name) library();
+    } else if (m.type === "catalog") {
+      rack.catalog(m);
     } else if (m.type === "exporting") {
       $("wav").disabled = true;
       notify("Export WAV en cours…");
@@ -991,13 +981,13 @@
       $("wav").disabled = false;
       notify(m.message, true);
     } else if (m.type === "opened") {
-      reset(m.project, m.name, m.dirty, m.font);
+      reset(m.project, m.name, m.dirty, m.font, m.rack);
       if (m.loaded) {
         showBank(m.loaded);
         render();
         notify("Projet et banque Porcelaine restaurés.");
       }
-      showEffect(m.rack);
+      rack.reportMissing();
     } else if (m.type === "bank") {
       const relink = !bank && project.tracks.some((t) => t.instrument === "sf2");
       for (const t of project.tracks) if (t.instrument === "sf2" && t.name === bank?.name) t.name = m.name;
@@ -1018,8 +1008,10 @@
       }
       notify("Enregistré · " + m.file);
     } else if (m.type === "theme") changeTheme(m.light);
-    else if (m.type === "error") notify(m.message, true);
-    else if (m.type === "bridge") {
+    else if (m.type === "error") {
+      notify(m.message, true);
+      if ($("rack").open) rack.error(m.message);
+    } else if (m.type === "bridge") {
       notify(m.message);
       alert(m.message);
     }
@@ -1037,7 +1029,12 @@
       };
       assert($("board").querySelectorAll(".lane").length === 7, "Pistes");
       run("fx");
-      assert($("rack").open && $("fxMix").disabled, "Effet de sortie");
+      assert($("rack").open && $("fxMix").disabled && $("fxAsInstrument").disabled, "Sortie principale");
+      assert(
+        new Set(project.tracks.map((t) => t.uid)).size === 7 && project.tracks.every((t) => t.uid > 0),
+        "Identifiants",
+      );
+      rack.check(assert);
       run("fxClose");
       document.querySelector(".ed-pad").click();
       assert(count() === initial - 1, "Pas");

@@ -32,7 +32,6 @@ fn write_stream<W: Write + Seek>(
     target: &mut W,
     engine: &mut Engine,
     frames: usize,
-    mut process: impl FnMut(&mut [f32]) -> Result<(), String>,
 ) -> io::Result<()> {
     let start = target.stream_position()?;
     target.write_all(&header(0))?;
@@ -48,7 +47,9 @@ fn write_stream<W: Write + Seek>(
         let tail = at >= frames;
         let n = BLOCK.min(if tail { limit - at } else { frames - at });
         engine.render(&mut stereo[..2 * n]);
-        process(&mut stereo[..2 * n]).map_err(io::Error::other)?;
+        if let Some(error) = engine.router.as_mut().and_then(|r| r.error.take()) {
+            return Err(io::Error::other(error));
+        }
         let mut used = if tail { 0 } else { n };
         for i in 0..n {
             // Fondu de sécurité sur les 20 dernières ms d'une banque SF2
@@ -89,25 +90,33 @@ pub fn render<W: Write + Seek>(
     project: Arc<Project>,
     font: Option<PreparedSoundFont>,
 ) -> Result<(), String> {
-    render_with_effect(target, project, font, |_| Ok(()))
+    render_routed(target, project, font, vec![])
 }
 
-pub fn render_with_effect<W: Write + Seek>(
+pub fn render_routed<W: Write + Seek>(
     target: &mut W,
     project: Arc<Project>,
     font: Option<PreparedSoundFont>,
-    process: impl FnMut(&mut [f32]) -> Result<(), String>,
+    list: Vec<(crate::model::Slot, std::path::PathBuf)>,
 ) -> Result<(), String> {
     let solo = project.tracks.iter().any(|t| t.solo);
     if font.is_none()
-        && project
-            .tracks
-            .iter()
-            .any(|t| t.instrument == "sf2" && !t.mute && (!solo || t.solo) && !t.notes.is_empty())
+        && project.tracks.iter().any(|t| {
+            t.instrument == "sf2"
+                && !list
+                    .iter()
+                    .any(|(s, _)| s.instrument && s.bus == t.uid && s.wet() == 1.)
+                && !t.mute
+                && (!solo || t.solo)
+                && !t.notes.is_empty()
+        })
     {
         return Err("Chargez la banque SF2 avant d’exporter les pistes qui l’utilisent.".into());
     }
     let mut engine = Engine::new(RATE);
+    if !list.is_empty() {
+        engine.router = Some(crate::graph::Router::offline(list)?);
+    }
     engine.set_project(project);
     if engine.set_soundfont(font).is_some() {
         return Err("La banque SF2 doit être préparée à 48 kHz pour l’export WAV.".into());
@@ -119,7 +128,7 @@ pub fn render_with_effect<W: Write + Seek>(
     if frames == 0 || frames > 512 * u64::from(RATE) {
         return Err("La durée du projet dépasse la limite de l’export WAV.".into());
     }
-    write_stream(target, &mut engine, frames as usize, process)
+    write_stream(target, &mut engine, frames as usize)
         .map_err(|e| format!("Échec de l’écriture du fichier WAV : {e}"))
 }
 
@@ -135,6 +144,7 @@ mod tests {
             bars: 1,
             master: 1.0,
             tracks: vec![Track {
+                uid: 0,
                 name: "Essai".into(),
                 instrument: instrument.into(),
                 volume: 1.0,

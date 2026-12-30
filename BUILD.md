@@ -1,6 +1,6 @@
 # Compiler Fluent Music pour Windows 11
 
-La compilation produit `dist\Fluent-Music.exe` pour ARM64 et `dist\fluent-bridge.exe` pour x64. Un PC Windows 11 ARM64 suffit pour construire et essayer les deux programmes. Un poste Windows x64 équipé des outils de compilation croisée peut aussi produire les deux fichiers. Pour essayer le studio, utiliser Windows 11 ARM64.
+La compilation produit les modules de démonstration VST3 et CLAP dans leurs sous-dossiers de distribution, ainsi que `dist\Fluent-Music.exe` pour ARM64 et `dist\fluent-bridge.exe` pour x64. Un PC Windows 11 ARM64 suffit pour construire et essayer les deux programmes. Un poste Windows x64 équipé des outils de compilation croisée peut aussi produire les exécutables et les deux modules. Pour essayer le studio, utiliser Windows 11 ARM64.
 
 ## Préparer Windows
 
@@ -38,6 +38,9 @@ rustc --edition 2021 -O --target x86_64-pc-windows-msvc src/bin/fluent-bridge.rs
 New-Item -ItemType Directory -Path .\dist -Force
 Copy-Item -LiteralPath .\target\aarch64-pc-windows-msvc\release\fluent-music.exe -Destination .\dist\Fluent-Music.exe -Force
 Copy-Item -LiteralPath .\target\bridge-x64\fluent-bridge.exe -Destination .\dist\fluent-bridge.exe -Force
+New-Item -ItemType Directory -Path .\dist\VST3, .\dist\CLAP -Force
+rustc --edition 2021 -O --target x86_64-pc-windows-msvc --crate-type cdylib tools/fixtures/vst3.rs -o ".\dist\VST3\Fluent Demo.vst3"
+rustc --edition 2021 -O --target x86_64-pc-windows-msvc --crate-type cdylib tools/fixtures/clap.rs -o ".\dist\CLAP\Fluent Demo.clap"
 ```
 
 ## Vérifier la construction
@@ -57,7 +60,7 @@ Pour contrôler les fichiers déjà construits, lancer ces deux commandes sur Wi
 
 La passerelle doit afficher **OK x86_64 stereo f32**. Cet autotest vérifie le traitement d’un bloc stéréo en mémoire. Le studio doit ouvrir sa fenêtre principale.
 
-Pour un essai manuel après la compilation avec **-Test**, appuyer sur F9 dans le studio puis charger **target\test.vst3** ou **target\test.clap**. Chaque module divise l’amplitude des deux canaux par deux, soit environ −6 dB à 100 %. Vérifier la différence avec le bouton de désactivation et exporter un WAV. Les sources de ces effets de contrôle se trouvent dans **tools\fixtures**.
+Pour un essai manuel, appuyer sur F9 et sélectionner **Fluent Demo** en VST3 ou CLAP. Chaque module propose un instrument à notes et un effet de gain. Vérifier le retour des commandes de l’éditeur natif, le dosage, la modulation du gain dans le temps et le rendu WAV. Les sources de ces effets de contrôle se trouvent dans **tools\fixtures**.
 
 Pour construire le paquet MSIX et son certificat public de test, suivre le [guide MSIX](INSTALL.md). Aucun certificat ni binaire compilé n’est nécessaire dans le dépôt Git.
 
@@ -71,6 +74,18 @@ cargo test --release --locked --bin fluent-music sf2_signal -- --ignored
 ```
 
 Le test vérifie qu’une note jouée avec cette banque produit des échantillons non nuls dans un WAV en mémoire. La compilation normale intègre la banque fournie dans `assets/Porcelaine.sf2` et ne nécessite pas Python.
+
+### Vérification complète sur un PC Windows avec sortie audio
+
+Après une construction avec **-Test**, exécuter ces commandes. Le test WASAPI joue une chaîne de trois modules avec le niveau principal à zéro pendant environ deux secondes. L’essai des éditeurs natifs emploie des fenêtres parentes masquées. Le rapport du studio contrôle aussi la grille rythmique, les raccourcis et les interactions du panneau Plugins sur un catalogue simulé.
+
+```powershell
+python -B tools/sf2_fixture.py
+$env:FLUENT_TEST_BRIDGE = (Resolve-Path .\dist\fluent-bridge.exe).Path
+cargo test --release --locked -- --include-ignored --nocapture
+Start-Process -FilePath .\dist\Fluent-Music.exe -WindowStyle Hidden -ArgumentList '--check','target\check.json' -Wait
+Get-Content -LiteralPath .\target\check.json
+```
 
 ## Archive portable
 

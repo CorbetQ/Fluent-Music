@@ -13,7 +13,7 @@ mod plugins;
 
 const MAX_FRAMES: usize = 4096;
 const FRAME_BYTES: usize = 2 * std::mem::size_of::<f32>();
-const USAGE: &str = "fluent-bridge --self-test | --audio | --inspect CHEMIN | --effect CHEMIN";
+const USAGE: &str = "fluent-bridge --self-test | --audio | --inspect CHEMIN | --effect CHEMIN | --instrument CHEMIN";
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
@@ -218,7 +218,9 @@ fn run() -> io::Result<()> {
         (Some("--audio"), None, None) => audio(io::stdin().lock(), io::stdout().lock()),
         (Some("--inspect"), Some(path), None) => inspect(Path::new(&path)),
         #[cfg(all(windows, target_arch = "x86_64"))]
-        (Some("--effect"), Some(path), None) => plugins::serve(Path::new(&path)),
+        (Some("--effect"), Some(path), None) => plugins::serve(Path::new(&path), false),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        (Some("--instrument"), Some(path), None) => plugins::serve(Path::new(&path), true),
         (Some("--self-test"), None, None) => {
             self_test()?;
             writeln!(io::stdout().lock(), "OK {} stereo f32", env::consts::ARCH)

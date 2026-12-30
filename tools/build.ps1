@@ -36,11 +36,11 @@ try {
     rustc.exe --edition 2021 -O --target $bridgeTarget src/bin/fluent-bridge.rs -o $bridge
     if ($LASTEXITCODE -ne 0) { throw "Compilation x64 impossible (code $LASTEXITCODE)." }
 
+    foreach ($format in 'clap', 'vst3') {
+        rustc.exe --edition 2021 -O --target $bridgeTarget --crate-type cdylib "tools/fixtures/$format.rs" -o "target/test.$format"
+        if ($LASTEXITCODE -ne 0) { throw "Compilation du module $format impossible." }
+    }
     if ($Test) {
-        foreach ($format in 'clap', 'vst3') {
-            rustc.exe --edition 2021 -O --target $bridgeTarget --crate-type cdylib "tools/fixtures/$format.rs" -o "target/test.$format"
-            if ($LASTEXITCODE -ne 0) { throw "Compilation du module $format impossible." }
-        }
         cargo.exe test --release --locked
         if ($LASTEXITCODE -ne 0) { throw "Tests Rust en erreur (code $LASTEXITCODE)." }
         $previous = $env:FLUENT_TEST_BRIDGE
@@ -59,6 +59,12 @@ try {
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
     Copy-Item -LiteralPath $studio -Destination (Join-Path $dist 'Fluent-Music.exe') -Force
     Copy-Item -LiteralPath $bridge -Destination (Join-Path $dist 'fluent-bridge.exe') -Force
+    foreach ($format in 'CLAP','VST3') {
+        $folder = Join-Path $dist $format
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $ext = $format.ToLowerInvariant()
+        Copy-Item -LiteralPath "target\test.$ext" -Destination (Join-Path $folder "Fluent Demo.$ext") -Force
+    }
     Write-Output "Studio et passerelle disponibles dans $dist"
 }
 finally {

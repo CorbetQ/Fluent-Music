@@ -1,9 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod bridge_check;
 #[cfg(windows)]
+mod catalog;
 mod effect;
 mod engine;
 mod files;
+mod graph;
 mod midi;
 mod model;
 #[cfg(windows)]

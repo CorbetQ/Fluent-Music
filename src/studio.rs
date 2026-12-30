@@ -79,12 +79,16 @@ pub struct Studio {
     status: String,
     pub dirty: bool,
     rack: crate::rack::Rack,
+    catalog: crate::catalog::Catalog,
     pub exporting: Option<std::sync::mpsc::Receiver<Result<Value, String>>>,
     diagnostic: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
 }
 impl Studio {
     pub fn new() -> Self {
+        let mut catalog = crate::catalog::Catalog::default();
+        catalog.start();
         Self {
+            catalog,
             output: Output::start(),
             project: None,
             bank: None,
@@ -116,6 +120,9 @@ impl Studio {
                 }
                 _ => {}
             }
+        }
+        if let Some(v) = self.catalog.poll() {
+            return v;
         }
         if let Some(v) = self.rack.poll(&self.output) {
             if v["changed"] == true {
@@ -195,34 +202,46 @@ impl Studio {
                     serde_json::from_value(msg["project"].take()).map_err(|e| e.to_string())?;
                 self.set_project(project)?;
                 self.dirty = msg["dirty"].as_bool().unwrap_or(true);
+                if let Some(v) = self
+                    .rack
+                    .reconcile(&self.output, self.project.as_ref().unwrap())
+                {
+                    return Ok(v);
+                }
             }
             "new" => {
                 self.reference = None;
                 self.bank = None;
                 self.send(Command::Font(None))?;
-                self.rack.reset(&self.output, None);
+                self.rack.reset(&self.output, vec![]);
                 return Ok(self.rack.view());
             }
-            "effectOpen" => {
-                let Some(path) = choose(hwnd, "fx", false) else {
-                    return Ok(Value::Null);
-                };
-                return self.rack.open(path);
+            "pluginScan" => {
+                self.catalog.start();
+                return Ok(Value::Null);
             }
-            "effectCancel" => return Ok(self.rack.cancel()),
-            "effectRemove" => {
-                self.rack.reset(&self.output, None);
-                self.dirty = true;
-                let mut v = self.rack.view();
-                v["changed"] = json!(true);
-                return Ok(v);
-            }
-            "effectSet" => {
-                let mut v = self
-                    .rack
-                    .configure(&self.output, n("mix"), msg["enabled"] == true)?;
-                self.dirty = true;
-                v["changed"] = json!(true);
+            kind if kind.starts_with("plugin") => {
+                let p = self.project.as_ref().ok_or("Projet absent.")?;
+                let answer = (|| -> Result<Value, String> {
+                    let selected = if matches!(kind, "pluginAdd" | "pluginLink") {
+                        if let Some(idx) = msg["index"].as_u64() {
+                            Some(self.catalog.pick(idx)?)
+                        } else {
+                            choose(hwnd, "fx", false)
+                        }
+                    } else {
+                        None
+                    };
+                    self.rack.command(&self.output, p, &msg, selected)
+                })();
+                let v = answer.unwrap_or_else(|e| {
+                    let mut v = self.rack.view();
+                    v["error"] = json!(e);
+                    v
+                });
+                if v["changed"] == true {
+                    self.dirty = true;
+                }
                 return Ok(v);
             }
             "bridge" => {
@@ -240,6 +259,7 @@ impl Studio {
                     bars: 1,
                     master: 0.7,
                     tracks: vec![crate::model::Track {
+                        uid: 0,
                         name: "Aperçu".into(),
                         instrument: msg["instrument"].as_str().unwrap_or("").into(),
                         mute: false,
@@ -270,10 +290,27 @@ impl Studio {
                 };
                 let data = files::read(&path)?;
                 let (p, r, fx) = if from_midi {
-                    (midi::decode(&data)?, None, None)
+                    (midi::decode(&data)?, None, vec![])
                 } else {
                     let doc = files::parse(&data)?;
-                    (doc.project, doc.font, doc.effect)
+                    {
+                        let mut slots = doc.slots;
+                        if slots.is_empty() {
+                            if let Some(f) = doc.effect {
+                                slots.push(crate::model::Slot {
+                                    id: 1,
+                                    bus: 0,
+                                    instrument: false,
+                                    file: f.file,
+                                    name: f.name,
+                                    enabled: f.enabled,
+                                    mix: f.mix,
+                                    params: vec![],
+                                });
+                            }
+                        }
+                        (doc.project, doc.font, slots)
+                    }
                 };
                 p.validate()?;
                 let mut loaded = Value::Null;
@@ -309,7 +346,7 @@ impl Studio {
                     }
                     self.rack.export()?
                 } else {
-                    None
+                    vec![]
                 };
                 let current: Project =
                     serde_json::from_value(msg["project"].take()).map_err(|e| e.to_string())?;
@@ -336,7 +373,7 @@ impl Studio {
                         } else {
                             None
                         };
-                        files::save(&path, p, font, self.rack.reference.clone())?;
+                        files::save(&path, p, font, self.rack.saved())?;
                         self.dirty = false;
                     }
                     "midi" => {
@@ -355,13 +392,10 @@ impl Studio {
                         self.exporting = Some(rx);
                         std::thread::spawn(move || {
                             let result = files::write(&path, |f| {
-                                if let Some((plugin, wet)) = effect {
-                                    let host = crate::effect::Host::open(&plugin)?;
-                                    wav::render_with_effect(f, project, ready, |samples| {
-                                        host.offline(samples, wet)
-                                    })
-                                } else {
+                                if effect.is_empty() {
                                     wav::render(f, project, ready)
+                                } else {
+                                    wav::render_routed(f, project, ready, effect)
                                 }
                             });
                             let _=tx.send(result.map(|_|json!({"type":"written","kind":"wav","file":path.file_name().unwrap_or_default().to_string_lossy()})));

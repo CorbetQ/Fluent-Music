@@ -59,7 +59,7 @@ fn gains(track: &Track) -> [f32; 2] {
 
 // Keep the mix linear below the knee. The curve has a continuous first
 // derivative and asymptotically approaches full scale above it.
-fn limit(sample: f32) -> f32 {
+pub(crate) fn limit(sample: f32) -> f32 {
     let x = finite(sample, 0.0);
     let excess = x.abs() - 0.8;
     if excess <= 0.0 {
@@ -393,6 +393,7 @@ impl Voice {
 }
 
 pub struct Engine {
+    pub router: Option<Box<crate::graph::Router>>,
     rate: u32,
     project: Option<Arc<Project>>,
     instruments: [Option<Instrument>; MAX_TRACKS],
@@ -418,6 +419,7 @@ impl Engine {
         let rate = rate.max(1);
         Self {
             rate,
+            router: None,
             project: None,
             instruments: [None; MAX_TRACKS],
             gain: [[0.0; 2]; MAX_TRACKS],
@@ -443,6 +445,17 @@ impl Engine {
             .is_some_and(|p| Arc::ptr_eq(p, &project))
         {
             return;
+        }
+        if self.project.as_ref().is_some_and(|old| {
+            !old.tracks
+                .iter()
+                .map(|t| t.uid)
+                .eq(project.tracks.iter().map(|t| t.uid))
+        }) {
+            self.silence();
+            if let Some(g) = self.router.as_mut() {
+                g.layout_changed();
+            }
         }
         let bpm = finite(project.bpm, 120.0).clamp(1.0, 1000.0);
         self.tempo = ((bpm as f64 * BPM_PRECISION as f64).round() as u64).min(self.ticks_per_step);
@@ -481,6 +494,9 @@ impl Engine {
     }
 
     fn silence(&mut self) {
+        if let Some(g) = self.router.as_mut() {
+            g.reset();
+        }
         self.voices.clear();
         if let Some(font) = self.soundfont.as_mut() {
             for sampler in &mut font.samplers {
@@ -539,6 +555,9 @@ impl Engine {
     }
 
     pub fn note_off(&mut self, track: usize, pitch: u8) {
+        if let Some(g) = self.router.as_mut() {
+            g.off(track, pitch);
+        }
         for v in &mut self.voices {
             if v.track == track
                 && v.gate.pitch == pitch
@@ -564,6 +583,9 @@ impl Engine {
         let Some(&Some(kind)) = self.instruments.get(track) else {
             return;
         };
+        if let Some(g) = self.router.as_mut() {
+            g.trigger(track, gate.pitch, velocity, gate.remaining);
+        }
         if kind == Instrument::Sf2 {
             if let Some(font) = self.soundfont.as_mut() {
                 font.samplers[track].trigger(gate, velocity.min(127));
@@ -632,10 +654,46 @@ impl Engine {
                 sampler.end_step(!self.playing);
             }
         }
+        if let Some(g) = self.router.as_mut() {
+            g.end_step(!self.playing);
+        }
         self.pending_step = self.playing;
     }
 
     fn mix(&mut self, samples: &mut [f32]) {
+        let step = self.step();
+        if let (Some(router), Some(project)) = (&mut self.router, &self.project) {
+            router.prepare(
+                step,
+                self.master,
+                project,
+                &self.gain,
+                self.instruments.map(|x| x.is_some()),
+            );
+            let start = router.offset();
+            let end = start + samples.len();
+            self.voices.retain_mut(|voice| {
+                let out = &mut router.input.stems[voice.track].samples[start..end];
+                for pair in out.chunks_exact_mut(2) {
+                    let [l, r] = voice.next();
+                    pair[0] += l;
+                    pair[1] += r;
+                    if voice.envelope.done() {
+                        return false;
+                    }
+                }
+                true
+            });
+            if let Some(font) = self.soundfont.as_mut() {
+                for (i, sampler) in font.samplers.iter_mut().enumerate() {
+                    if sampler.active {
+                        sampler.mix(&mut router.input.stems[i].samples[start..end], [1., 1.]);
+                    }
+                }
+            }
+            router.commit(samples);
+            return;
+        }
         self.voices.retain_mut(|voice| {
             let gain = self.gain[voice.track];
             for pair in samples.chunks_exact_mut(2) {
@@ -669,6 +727,9 @@ impl Engine {
                 self.begin_step();
             }
             let mut frames = count - start;
+            if let Some(g) = self.router.as_ref() {
+                frames = frames.min(g.remaining_frames());
+            }
             if self.playing {
                 let until_next = (self.ticks_per_step - self.phase).div_ceil(self.tempo);
                 frames = frames.min(until_next as usize);
@@ -693,6 +754,7 @@ mod tests {
 
     fn track(instrument: &str, step: u32) -> Track {
         Track {
+            uid: 0,
             instrument: instrument.into(),
             name: String::new(),
             volume: 1.0,

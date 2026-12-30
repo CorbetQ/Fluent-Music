@@ -6,7 +6,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
 <title>Fluent Music</title>
 <style>/*STUDIO_CSS*/
-/*EDITOR_CSS*/</style>
+/*EDITOR_CSS*/
+/*RACK_CSS*/</style>
 </head>
 <body>
 <header>
@@ -70,7 +71,7 @@
     <div id="board" role="group" aria-label="Mesures et paramètres des pistes"></div>
   </div>
   <div class="master"><span data-icon="sound">Sortie principale</span>
-   <button id="fx" aria-haspopup="dialog" title="Effet de sortie VST3 ou CLAP (F9)"><b>FX</b><span id="fxLabel">VST3 · CLAP</span></button>
+   <button id="fx" aria-haspopup="dialog" aria-keyshortcuts="Shift+F9" title="Effets de sortie (Maj + F9)"><b>FX</b><span id="fxLabel">VST3 · CLAP</span></button>
    <div class="meter"><div><i></i></div><div><i></i></div></div>
    <label for="master" id="level">0,0 dB</label><input type="range" min="0" max="1.5" step="0.01" id="master" aria-label="Niveau principal"></div>
  </section>
@@ -81,6 +82,7 @@
   <button data-mode="piano" data-icon="piano" title="Piano roll (F7)">Piano roll <small>F7</small></button>
   <button data-mode="drums" data-icon="grid" title="Séquenceur de pas (F6)">Rythme <small>F6</small></button>
   <button data-mode="mixer" data-icon="mixer" title="Table de mixage (F8)">Console <small>F8</small></button>
+  <button id="trackRack" data-icon="plugin" aria-keyshortcuts="F9" aria-haspopup="dialog" title="Plugins de la piste (F9)">Plugins <small>F9</small></button>
   <div class="grow"></div>
   <span id="selection"></span>
   <button id="previous" title="Mesure précédente" data-icon="left"></button><span id="current"></span>
@@ -95,28 +97,112 @@
  <button id="bridge" title="Tester les échanges audio avec la passerelle x64">Diagnostic x64</button>
 </footer>
 <dialog id="rack" aria-labelledby="fxHeading">
- <div class="title"><strong id="fxHeading">Effet de sortie</strong><button id="fxClose" data-icon="close" title="Fermer (Échap)"></button></div>
- <div class="fx-card">
-  <div class="fx-row">
-   <span id="fxFormat">x64</span><strong id="fxName">Aucun effet</strong>
-   <button id="fxToggle" aria-pressed="false" disabled>Activer</button>
-  </div>
-  <div id="fxStatus" role="status">Choisis un effet stéréo Windows x64.</div>
-  <div class="fx-row">
-   <label for="fxMix">Dosage de l’effet</label>
-   <input id="fxMix" type="range" min="0" max="100" step="1" value="100" disabled>
-   <output id="fxPercent" for="fxMix">100 %</output>
-  </div>
+ <div class="fx-head fx-row">
+   <span class="fx-logo" data-icon="plugin"></span>
+   <strong id="fxHeading">Plugins</strong>
+   <label for="fxTarget">Destination</label><select id="fxTarget" autofocus></select>
+   <div class="grow"></div>
+   <span id="fxTime" aria-hidden="true">01.1.1</span>
+   <button id="fxPlay" data-icon="play">Lecture</button>
+   <button id="fxClose" data-icon="close" title="Fermer (Échap ou F9)"></button>
  </div>
- <div class="fx-row">
-  <button id="effectOpen" class="primary">Charger un effet</button>
-  <button id="effectRemove" disabled>Retirer</button>
-  <div class="grow"></div>
-  <button id="fxPlay" data-icon="play">Lecture</button>
+ <div class="fx-grid">
+   <section class="fx-column fx-library" aria-labelledby="fxLibTitle">
+     <div class="fx-row fx-title"><strong id="fxLibTitle">Bibliothèque</strong><small id="fxCount"></small>
+       <div class="grow"></div><button id="fxScan" data-icon="refresh" title="Rechercher les plugins installés"></button>
+     </div>
+     <label class="search" data-icon="search"><input id="fxSearch" type="search" autocomplete="off" placeholder="Rechercher un plugin" aria-label="Rechercher un plugin (Ctrl + F)"></label>
+     <div class="fx-segment" role="group" aria-label="Format du plugin">
+       <button data-format="all" aria-pressed="true">Tous</button>
+       <button data-format="VST3" aria-pressed="false">VST3</button>
+       <button data-format="CLAP" aria-pressed="false">CLAP</button>
+     </div>
+     <div id="fxResults" role="listbox" aria-label="Plugins disponibles" tabindex="0"></div>
+     <div id="fxLibEmpty" class="fx-placeholder"><span data-icon="folder"></span><strong id="fxLibMessage"></strong><span id="fxLibHint"></span></div>
+     <div class="fx-add">
+       <div class="fx-segment" role="group" aria-label="Ajouter en tant que">
+         <button id="fxAsEffect" aria-pressed="true">Effet</button>
+         <button id="fxAsInstrument" aria-pressed="false">Instrument</button>
+       </div>
+       <button id="fxAdd" class="primary" data-icon="plus">Ajouter l’effet</button>
+       <button id="fxBrowse" data-icon="folder" title="Charger un fichier .vst3 ou .clap de confiance">Choisir un fichier…</button>
+     </div>
+   </section>
+   <section class="fx-column fx-flow" aria-labelledby="fxChainTitle">
+     <div class="fx-row fx-title"><strong id="fxChainTitle">Chaîne</strong><small id="fxUsed"></small><div class="grow"></div>
+       <button id="fxUp" data-icon="up" title="Remonter l’effet (Alt + ↑)"></button>
+       <button id="fxDown" data-icon="down" title="Descendre l’effet (Alt + ↓)"></button>
+     </div>
+     <div id="fxChain" role="group" aria-label="Ordre de traitement"></div>
+     <div class="fx-row fx-route" data-icon="sound"><span id="fxOutput">Sortie principale</span></div>
+   </section>
+   <section class="fx-column fx-inspector" aria-label="Réglages du plugin">
+     <div id="fxEmpty" class="fx-placeholder">
+       <span class="fx-art" aria-hidden="true"><i data-icon="piano"></i><i data-icon="plugin"></i><i data-icon="sound"></i></span>
+       <strong id="fxEmptyTitle">Aucun effet de sortie</strong>
+       <span id="fxHint"></span>
+       <button id="fxFind" data-icon="search">Parcourir la bibliothèque</button>
+     </div>
+     <div id="fxDetails" hidden>
+       <div class="fx-row">
+         <span id="fxFormat"></span><strong id="fxName"></strong>
+         <button id="fxEdit" data-icon="pop" title="Ouvrir l’éditeur natif du plugin">Éditeur</button>
+         <button id="fxRemove" data-icon="bin" title="Retirer ce plugin et ses automatisations"></button>
+       </div>
+       <div class="fx-row fx-settings">
+         <button id="fxToggle" data-icon="power" aria-pressed="true" aria-label="Activer le plugin"></button>
+         <label for="fxMix">Dosage</label>
+         <input id="fxMix" type="range" min="0" max="100" step="1" value="100" disabled>
+         <output id="fxPercent" for="fxMix">100 %</output>
+       </div>
+       <div id="fxOffline" hidden>
+         <span id="fxLost"></span>
+         <div class="fx-row">
+           <button id="fxLink" data-icon="folder">Relier un fichier</button>
+           <button id="fxUseItem">Relier la sélection</button>
+         </div>
+       </div>
+       <div id="fxNoParams" class="fx-placeholder" hidden><span data-icon="mixer"></span>Aucun paramètre exposé</div>
+       <div id="fxParamEditor">
+         <div class="fx-row fx-selector">
+           <label for="fxParam">Paramètre</label>
+           <select id="fxParam"></select>
+         </div>
+         <div class="fx-row fx-base">
+           <label for="fxValue">Valeur fixe</label>
+           <input id="fxValue" type="range" min="0" max="1" step="0.001">
+           <input id="fxExact" type="number" aria-label="Valeur fixe, en pourcentage" min="0" max="100" step="0.1"><span>%</span>
+         </div>
+         <div class="fx-row fx-auto-title">
+           <strong>Automatisation</strong>
+           <small id="fxPointsCount"></small><div class="grow"></div><span id="fxReadout"></span>
+         </div>
+         <div class="fx-plot">
+           <div class="fx-axis" aria-hidden="true"><span>100</span><span>50</span><span>0</span></div>
+           <div id="fxGraph" role="img" aria-label="Courbe d’automatisation">
+             <svg id="fxLines" aria-hidden="true"></svg>
+             <span id="fxCursor"></span><span id="fxLive"></span>
+           </div>
+           <div id="fxTicks" aria-hidden="true"></div>
+         </div>
+         <div class="fx-row fx-points">
+           <select id="fxPoints" aria-label="Choisir le point à modifier"></select>
+           <button id="fxAtHead" data-icon="pin" title="Préparer un point à la position de lecture">À la tête</button>
+           <button id="fxDelete" data-icon="bin" title="Supprimer le point sélectionné"></button>
+         </div>
+         <form class="fx-row fx-form" id="fxPointForm">
+           <label>Mesure<input id="fxBar" required type="number" min="1" max="64" step="1"></label>
+           <label>Pas<input id="fxStep" required type="number" min="1" max="16" step="1"></label>
+           <label>Valeur %<input id="fxPointValue" required type="number" min="0" max="100" step="0.1"></label>
+           <button type="submit" class="primary" id="fxApply">Ajouter</button>
+         </form>
+         <small class="fx-help" id="fxPointHint">Clique sur la courbe pour ajouter un point ou utilise les champs ci-dessus.</small>
+       </div>
+     </div>
+   </section>
  </div>
- <p>Choisis un fichier <b>.clap</b> ou <b>.vst3</b> de confiance. Pour un dossier VST3, ouvre <b>Contents\x86_64-win</b> et sélectionne le module interne.</p>
- <p>L’effet utilise ses réglages d’origine en lecture et à l’export WAV. À la réouverture du projet, sélectionne à nouveau le fichier pour le reconnecter.</p>
- <div class="fx-info"><span>Stéréo · 48 kHz</span><span id="fxHealth" hidden></span></div>
+ <div class="fx-row fx-info"><span id="fxStatus" role="status" aria-live="polite"></span>
+   <button id="fxCancel" hidden>Annuler</button><div class="grow"></div><span id="fxHealth"></span></div>
 </dialog>
 <dialog id="guide">
  <div class="title"><strong>Composer avec Fluent Music</strong><button id="dismiss" data-icon="close" title="Fermer"></button></div>
@@ -129,14 +215,16 @@
  <dt>Ctrl + Z / Y</dt><dd>Annuler ou rétablir les modifications</dd>
  <dt>Ctrl + / − / 0</dt><dd>Agrandir, réduire ou réinitialiser l’interface</dd>
  <dt>F6 · F7 · F8</dt><dd>Rythme · Piano roll · Console</dd>
- <dt>F9</dt><dd>Ouvrir l’effet VST3 ou CLAP de la sortie principale</dd>
+ <dt>F9 · Maj + F9</dt><dd>Plugins de la piste · Effets de la sortie principale</dd>
  <dt>Ctrl + S / O</dt><dd>Enregistrer ou ouvrir un projet au format .fluent</dd>
  </dl>
- <p>Version de développement · 4/4 · 64 mesures · 32 pistes · WAV stéréo 48 kHz / 16 bits · MIDI 0 et 1 à tempo fixe. La passerelle teste l’audio entre les deux architectures. L’hébergement des plugins reste à développer.</p>
+ <p>Dans les plugins, cherche avec Ctrl + F. Choisis un effet ou un instrument avant d’ajouter un module de confiance. Alt + ↑ ou ↓ déplace l’effet sélectionné. Les points d’automatisation suivent la grille de seize pas par mesure.</p>
+ <p>Version de développement · 4/4 · 64 mesures · 32 pistes · WAV stéréo 48 kHz / 16 bits · MIDI 0 et 1 à tempo fixe.</p>
 </dialog>
 <script>/*CHECK*/
 window.addEventListener("error",function(e){ if(window.checkMode) window.chrome.webview.postMessage({type:"check",ok:false,error:e.message,line:e.lineno}); });
 /*EDITOR_JS*/
 </script>
+<script>/*RACK_JS*/</script>
 <script>/*STUDIO_JS*/</script>
 </body></html>

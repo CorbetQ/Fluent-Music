@@ -31,6 +31,8 @@ $files = [ordered]@{
     'Assets\StoreLogo.png' = Join-Path $root 'packaging\Assets\StoreLogo.png'
     'Assets\Square44x44Logo.png' = Join-Path $root 'packaging\Assets\Square44x44Logo.png'
     'Assets\Square150x150Logo.png' = Join-Path $root 'packaging\Assets\Square150x150Logo.png'
+    'VST3\Fluent Demo.vst3' = Join-Path $dist 'VST3\Fluent Demo.vst3'
+    'CLAP\Fluent Demo.clap' = Join-Path $dist 'CLAP\Fluent Demo.clap'
     'LICENSE' = Join-Path $root 'LICENSE'
     'THIRD_PARTY_NOTICES.md' = Join-Path $root 'THIRD_PARTY_NOTICES.md'
 }
@@ -105,7 +107,8 @@ function Set-FluentTestSignature([string]$Path, [string]$Cer, [string]$Sdk) {
 }
 
 function Read-FluentEntry([ZipArchive]$Archive, [string]$Name) {
-    $entry = $Archive.GetEntry($Name.Replace('\', '/'))
+    # MakeAppx escapes spaces in ZIP entry names but not in the signed block map.
+    $entry = $Archive.GetEntry($Name.Replace('\', '/').Replace(' ', '%20'))
     if (-not $entry -or $entry.Length -gt 64MB) { throw "Entrée MSIX absente ou trop volumineuse : $Name" }
     $inputStream = $entry.Open()
     try {
@@ -174,6 +177,8 @@ function Test-FluentPackage([string]$Path, [string]$Cer) {
 
 Assert-FluentMachine $files['Fluent-Music.exe'] 0xaa64
 Assert-FluentMachine $files['fluent-bridge.exe'] 0x8664
+Assert-FluentMachine $files['VST3\Fluent Demo.vst3'] 0x8664
+Assert-FluentMachine $files['CLAP\Fluent Demo.clap'] 0x8664
 $package = Join-Path $output "$stem.msix"
 $public = Join-Path $output "$stem.cer"
 if ($VerifyOnly) {
