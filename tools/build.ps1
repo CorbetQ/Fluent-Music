@@ -35,6 +35,7 @@ try {
     $bridge = Join-Path $bridgeDir 'fluent-bridge.exe'
     rustc.exe --edition 2021 -O --target $bridgeTarget src/bin/fluent-bridge.rs -o $bridge
     if ($LASTEXITCODE -ne 0) { throw "Compilation x64 impossible (code $LASTEXITCODE)." }
+    & (Join-Path $PSScriptRoot 'codecs.ps1') -StageOnly
 
     foreach ($format in 'clap', 'vst3') {
         rustc.exe --edition 2021 -O --target $bridgeTarget --crate-type cdylib "tools/fixtures/$format.rs" -o "target/test.$format"
@@ -48,6 +49,8 @@ try {
             $env:FLUENT_TEST_BRIDGE = $bridge
             cargo.exe test --release --locked --bin fluent-music x64_fixtures -- --ignored
             if ($LASTEXITCODE -ne 0) { throw "Tests des effets x64 en erreur." }
+            cargo.exe test --release --locked --bin fluent-music media::tests -- --ignored
+            if ($LASTEXITCODE -ne 0) { throw "Échec des essais des formats audio et des pistes séparées." }
         } finally {
             $env:FLUENT_TEST_BRIDGE = $previous
         }
@@ -59,6 +62,9 @@ try {
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
     Copy-Item -LiteralPath $studio -Destination (Join-Path $dist 'Fluent-Music.exe') -Force
     Copy-Item -LiteralPath $bridge -Destination (Join-Path $dist 'fluent-bridge.exe') -Force
+    foreach ($name in 'sndfile.dll', 'CODECS.txt') {
+        Copy-Item -LiteralPath (Join-Path $bridgeDir $name) -Destination (Join-Path $dist $name) -Force
+    }
     foreach ($format in 'CLAP','VST3') {
         $folder = Join-Path $dist $format
         New-Item -ItemType Directory -Force -Path $folder | Out-Null

@@ -66,14 +66,14 @@ impl Rack {
             .collect();
         if nodes.is_empty() {
             self.control = None;
-            let _ = out.tx.send(Command::Router(None));
+            let _ = out.tx.send(Command::Router(Router::native()));
         } else if let Some(ctrl) = &self.control {
             if ctrl.nodes.send(nodes).is_err() {
                 return self.error("Traitement des plugins arrêté.");
             }
         } else {
             let (router, ctrl) = Router::live(nodes);
-            if out.tx.send(Command::Router(Some(router))).is_err() {
+            if out.tx.send(Command::Router(router)).is_err() {
                 return self.error("Sortie indisponible.");
             }
             self.control = Some(ctrl);
@@ -90,7 +90,7 @@ impl Rack {
                 .collect(),
             ..Self::default()
         };
-        let _ = out.tx.send(Command::Router(None));
+        let _ = out.tx.send(Command::Router(Router::native()));
     }
     pub fn reconcile(&mut self, out: &Output, p: &Project) -> Option<Value> {
         let exists = |bus: u32| bus == 0 || p.tracks.iter().any(|t| t.uid == bus);
@@ -106,13 +106,13 @@ impl Rack {
             None
         }
     }
-    pub fn export(&self) -> Result<Vec<(Slot, PathBuf)>, String> {
+    pub fn export(&self, stems: bool) -> Result<Vec<(Slot, PathBuf)>, String> {
         if self.loading.is_some() {
             return Err("Attends la fin du chargement.".into());
         }
         self.slots
             .iter()
-            .filter(|e| e.slot.wet() > 0.)
+            .filter(|e| e.slot.wet() > 0. && (!stems || e.slot.bus != 0))
             .map(|e| {
                 let host = e
                     .host

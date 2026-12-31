@@ -28,6 +28,8 @@ $files = [ordered]@{
     'AppxManifest.xml' = $manifest
     'Fluent-Music.exe' = Join-Path $dist 'Fluent-Music.exe'
     'fluent-bridge.exe' = Join-Path $dist 'fluent-bridge.exe'
+    'sndfile.dll' = Join-Path $dist 'sndfile.dll'
+    'CODECS.txt' = Join-Path $dist 'CODECS.txt'
     'Assets\StoreLogo.png' = Join-Path $root 'packaging\Assets\StoreLogo.png'
     'Assets\Square44x44Logo.png' = Join-Path $root 'packaging\Assets\Square44x44Logo.png'
     'Assets\Square150x150Logo.png' = Join-Path $root 'packaging\Assets\Square150x150Logo.png'
@@ -177,6 +179,10 @@ function Test-FluentPackage([string]$Path, [string]$Cer) {
 
 Assert-FluentMachine $files['Fluent-Music.exe'] 0xaa64
 Assert-FluentMachine $files['fluent-bridge.exe'] 0x8664
+Assert-FluentMachine $files['sndfile.dll'] 0x8664
+if ((Get-FileHash -LiteralPath $files['CODECS.txt']).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root 'CODECS.txt')).Hash) {
+    throw 'La notice des codecs dans dist est obsolète. Relancer tools\codecs.ps1.'
+}
 Assert-FluentMachine $files['VST3\Fluent Demo.vst3'] 0x8664
 Assert-FluentMachine $files['CLAP\Fluent Demo.clap'] 0x8664
 $package = Join-Path $output "$stem.msix"

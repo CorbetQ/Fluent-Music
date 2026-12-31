@@ -120,14 +120,17 @@ window.createFluentRack = function (api) {
   // La recherche conserve l’index du catalogue hôte, indépendamment du filtre.
   function actions() {
     const hasInstrument = chain().some((s) => s.instrument);
-    if (bus === 0 || hasInstrument) asInstrument = false;
-    $("fxAsInstrument").disabled = bus === 0 || hasInstrument || loading;
+    const audio = destination()?.instrument === "audio";
+    if (bus === 0 || hasInstrument || audio) asInstrument = false;
+    $("fxAsInstrument").disabled = bus === 0 || hasInstrument || audio || loading;
     $("fxAsInstrument").title =
       bus === 0
         ? "Choisis une piste pour y affecter un instrument."
-        : hasInstrument
-          ? "Retire l’instrument actuel avant de le remplacer."
-          : "Ajouter un instrument virtuel";
+        : audio
+          ? "Une piste audio reçoit des effets."
+          : hasInstrument
+            ? "Retire l’instrument actuel avant de le remplacer."
+            : "Ajouter un instrument virtuel";
     $("fxAsInstrument").setAttribute("aria-pressed", String(asInstrument));
     $("fxAsEffect").setAttribute("aria-pressed", String(!asInstrument));
     $("fxAsEffect").disabled = loading;
@@ -288,12 +291,13 @@ window.createFluentRack = function (api) {
     const hadFocus = list.contains(document.activeElement);
     list.replaceChildren();
     if (!source) {
-      const input = node(list, bus ? "button" : "div", "fx-source fx-row");
-      glyph(input, bus ? "piano" : "mixer");
+      const audio = destination()?.instrument === "audio";
+      const input = node(list, bus && !audio ? "button" : "div", "fx-source fx-row");
+      glyph(input, audio ? "mix" : bus ? "piano" : "mixer");
       const caption = node(input, "span", "fx-caption");
-      node(caption, "small", "", bus ? "Instrument intégré" : "Entrée");
+      node(caption, "small", "", audio ? "Fichier audio" : bus ? "Instrument intégré" : "Entrée");
       node(caption, "strong", "fx-text", destination()?.name ?? "Mixage des pistes");
-      if (bus) {
+      if (bus && !audio) {
         glyph(input, "plus");
         input.title = "Choisir un instrument virtuel";
         input.setAttribute("aria-label", input.title + " pour " + destination().name);
@@ -390,9 +394,12 @@ window.createFluentRack = function (api) {
       lastParam = "";
       dragging = null;
       $("fxEmptyTitle").textContent = bus ? "Aucun plugin sur cette piste" : "Aucun effet de sortie";
-      $("fxHint").textContent = bus
-        ? "Choisis un instrument virtuel ou ajoute un effet au son de la piste."
-        : "Les effets de cette chaîne traitent le mixage de toutes les pistes.";
+      $("fxHint").textContent =
+        destination()?.instrument === "audio"
+          ? "Ajoute un effet au son du fichier audio."
+          : bus
+            ? "Choisis un instrument virtuel ou ajoute un effet au son de la piste."
+            : "Les effets de cette chaîne traitent le mixage de toutes les pistes.";
       $("fxFind").textContent = items.length ? "Parcourir la bibliothèque" : "Choisir un fichier…";
       api.icon($("fxFind"), items.length ? "search" : "folder");
       return;

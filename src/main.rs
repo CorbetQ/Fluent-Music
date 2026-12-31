@@ -6,10 +6,14 @@ mod effect;
 mod engine;
 mod files;
 mod graph;
+mod mastering;
+mod media;
 mod midi;
+mod mixer;
 mod model;
 #[cfg(windows)]
 mod rack;
+mod stems;
 mod wav;
 fn bridge_test() -> Result<String, String> {
     let exe = std::env::current_exe()

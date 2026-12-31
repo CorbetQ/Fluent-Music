@@ -9,6 +9,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod codec;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod plugins;
 
 const MAX_FRAMES: usize = 4096;
@@ -215,6 +217,12 @@ fn run() -> io::Result<()> {
         args.next(),
         args.next(),
     ) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        (Some("--decode"), Some(path), None) => codec::convert(Path::new(&path), None),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        (Some("--transcode"), Some(src), Some(dest)) => {
+            codec::convert(Path::new(&src), Some(Path::new(&dest)))
+        }
         (Some("--audio"), None, None) => audio(io::stdin().lock(), io::stdout().lock()),
         (Some("--inspect"), Some(path), None) => inspect(Path::new(&path)),
         #[cfg(all(windows, target_arch = "x86_64"))]

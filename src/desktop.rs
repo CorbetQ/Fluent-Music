@@ -32,7 +32,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_CLOSE if EXPORTING.get() => {
             MessageBoxW(
                 Some(hwnd),
-                w!("Attends la fin de l’export WAV avant de fermer le studio."),
+                w!("Attends la fin de l’export audio avant de fermer le studio."),
                 w!("Fluent Music"),
                 MB_OK,
             );
@@ -75,6 +75,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 fn markup(check: bool) -> String {
     include_str!("../ui/index.html")
         .replace("/*RACK_CSS*/", include_str!("../ui/rack.css"))
+        .replace("/*MIX_JS*/", include_str!("../ui/mix.js"))
+        .replace("/*MIX_CSS*/", include_str!("../ui/mix.css"))
         .replace("/*RACK_JS*/", include_str!("../ui/rack.js"))
         .replace("/*STUDIO_CSS*/", include_str!("../ui/studio.css"))
         .replace("/*EDITOR_CSS*/", include_str!("../ui/editor.css"))

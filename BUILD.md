@@ -15,6 +15,8 @@ rustup target list --installed
 
 Le premier passage de Cargo nécessite une connexion si des dépendances de `Cargo.lock` manquent dans le cache. Pour afficher l’interface du studio, vérifier que le runtime Microsoft Edge WebView2 est installé sur le PC ARM64.
 
+Le script **tools/codecs.ps1** réutilise l’archive officielle **libsndfile-1.2.2-win64.zip** de **target** ou la télécharge depuis [la version 1.2.2](https://github.com/libsndfile/libsndfile/releases/tag/1.2.2). Il vérifie l’empreinte de l’archive et de la DLL ainsi que l’architecture x64. La bibliothèque est chargée par la passerelle dans un processus de conversion séparé. Voir [CODECS.txt](CODECS.txt).
+
 ## Construire les deux exécutables
 
 Fermer les éventuelles copies de Fluent Music et de la passerelle ouvertes depuis `dist`. Dans PowerShell, lancer le script depuis la racine du dépôt.
@@ -36,6 +38,7 @@ cargo build --release --locked --target aarch64-pc-windows-msvc --bin fluent-mus
 New-Item -ItemType Directory -Path .\target\bridge-x64 -Force
 rustc --edition 2021 -O --target x86_64-pc-windows-msvc src/bin/fluent-bridge.rs -o .\target\bridge-x64\fluent-bridge.exe
 New-Item -ItemType Directory -Path .\dist -Force
+.\tools\codecs.ps1
 Copy-Item -LiteralPath .\target\aarch64-pc-windows-msvc\release\fluent-music.exe -Destination .\dist\Fluent-Music.exe -Force
 Copy-Item -LiteralPath .\target\bridge-x64\fluent-bridge.exe -Destination .\dist\fluent-bridge.exe -Force
 New-Item -ItemType Directory -Path .\dist\VST3, .\dist\CLAP -Force
@@ -85,6 +88,16 @@ $env:FLUENT_TEST_BRIDGE = (Resolve-Path .\dist\fluent-bridge.exe).Path
 cargo test --release --locked -- --include-ignored --nocapture
 Start-Process -FilePath .\dist\Fluent-Music.exe -WindowStyle Hidden -ArgumentList '--check','target\check.json' -Wait
 Get-Content -LiteralPath .\target\check.json
+```
+
+### Mixage, mastering et fichiers audio
+
+Les tests Rust vérifient le routage des pistes, l’automatisation, les retours, la synchronisation, les effets de piste, le rappel des clips, les cinq formats et la somme des pistes avant mastering. Les essais numériques à 48 kHz suivent [UIT-R BS.1770-5](https://www.itu.int/rec/R-REC-BS.1770-5-202311-I/en) et les signaux synthétiques 1 et 15 à 19 de [EBU Tech 3341](https://tech.ebu.ch/docs/tech/tech3341.pdf). La mesure de crête interpole quatre fois. Le seuil relatif de sonie intégrée utilise des classes de 0,01 LU. Cette vérification partielle ne constitue pas une certification EBU.
+
+Après les tests de codecs, vérifier la relecture indépendante avec Python 3 et FFmpeg installé localement. Indiquer le chemin de FFmpeg avec **--ffmpeg** ou utiliser **--fetch** pour récupérer le lecteur de test x64 dans **target** et vérifier son empreinte. Le vérificateur contrôle 96 000 trames stéréo, un sinus de 440 Hz à gauche et un de 1 100 Hz à droite, ainsi que le rapport signal sur bruit et la durée. Pour chaque format, il contrôle aussi l’attaque et la fin du délai sur 138 240 trames après réimportation et second export. Ce lecteur de contrôle reste extérieur aux distributions.
+
+```powershell
+python -B tools/verify_audio.py
 ```
 
 ## Archive portable

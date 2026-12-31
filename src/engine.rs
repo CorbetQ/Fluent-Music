@@ -30,7 +30,7 @@ impl Instrument {
             "snare" => Self::Snare,
             "hat" => Self::Hat,
             "bass" => Self::Bass,
-            "keys" => Self::Keys,
+            "keys" | "audio" => Self::Keys,
             "pad" => Self::Pad,
             "lead" => Self::Lead,
             "sf2" => Self::Sf2,
@@ -54,7 +54,15 @@ fn finite(x: f32, fallback: f32) -> f32 {
 fn gains(track: &Track) -> [f32; 2] {
     let volume = finite(track.volume, 0.0).clamp(0.0, 1.5);
     let right = (finite(track.pan, 0.0).clamp(-1.0, 1.0) + 1.0) * 0.5;
-    [volume * (1.0 - right).sqrt(), volume * right.sqrt()]
+    if track.instrument == "audio" {
+        // Stereo balance preserves both channels at unity in the centre.
+        [
+            volume * ((1. - right) * 2.).min(1.).sqrt(),
+            volume * (right * 2.).min(1.).sqrt(),
+        ]
+    } else {
+        [volume * (1.0 - right).sqrt(), volume * right.sqrt()]
+    }
 }
 
 // Keep the mix linear below the knee. The curve has a continuous first
@@ -393,7 +401,8 @@ impl Voice {
 }
 
 pub struct Engine {
-    pub router: Option<Box<crate::graph::Router>>,
+    pub mastering: crate::mastering::Mastering,
+    pub router: Box<crate::graph::Router>,
     rate: u32,
     project: Option<Arc<Project>>,
     instruments: [Option<Instrument>; MAX_TRACKS],
@@ -419,7 +428,8 @@ impl Engine {
         let rate = rate.max(1);
         Self {
             rate,
-            router: None,
+            router: crate::graph::Router::native(),
+            mastering: crate::mastering::Mastering::new(),
             project: None,
             instruments: [None; MAX_TRACKS],
             gain: [[0.0; 2]; MAX_TRACKS],
@@ -453,9 +463,6 @@ impl Engine {
                 .eq(project.tracks.iter().map(|t| t.uid))
         }) {
             self.silence();
-            if let Some(g) = self.router.as_mut() {
-                g.layout_changed();
-            }
         }
         let bpm = finite(project.bpm, 120.0).clamp(1.0, 1000.0);
         self.tempo = ((bpm as f64 * BPM_PRECISION as f64).round() as u64).min(self.ticks_per_step);
@@ -494,9 +501,7 @@ impl Engine {
     }
 
     fn silence(&mut self) {
-        if let Some(g) = self.router.as_mut() {
-            g.reset();
-        }
+        self.router.reset();
         self.voices.clear();
         if let Some(font) = self.soundfont.as_mut() {
             for sampler in &mut font.samplers {
@@ -509,6 +514,7 @@ impl Engine {
 
     pub fn seek(&mut self, step: u32) {
         self.silence();
+        self.mastering.reset();
         self.position = step % self.total_steps;
         self.phase = 0;
         self.pending_step = true;
@@ -555,9 +561,7 @@ impl Engine {
     }
 
     pub fn note_off(&mut self, track: usize, pitch: u8) {
-        if let Some(g) = self.router.as_mut() {
-            g.off(track, pitch);
-        }
+        self.router.off(track, pitch);
         for v in &mut self.voices {
             if v.track == track
                 && v.gate.pitch == pitch
@@ -577,15 +581,21 @@ impl Engine {
     }
 
     fn trigger(&mut self, track: usize, gate: NoteGate, velocity: u8) {
-        if velocity == 0 || gate.pitch > 127 {
+        if velocity == 0
+            || gate.pitch > 127
+            || self
+                .project
+                .as_ref()
+                .and_then(|p| p.tracks.get(track))
+                .is_some_and(|t| t.instrument == "audio")
+        {
             return;
         }
         let Some(&Some(kind)) = self.instruments.get(track) else {
             return;
         };
-        if let Some(g) = self.router.as_mut() {
-            g.trigger(track, gate.pitch, velocity, gate.remaining);
-        }
+        self.router
+            .trigger(track, gate.pitch, velocity, gate.remaining);
         if kind == Instrument::Sf2 {
             if let Some(font) = self.soundfont.as_mut() {
                 font.samplers[track].trigger(gate, velocity.min(127));
@@ -654,52 +664,42 @@ impl Engine {
                 sampler.end_step(!self.playing);
             }
         }
-        if let Some(g) = self.router.as_mut() {
-            g.end_step(!self.playing);
-        }
+        self.router.end_step(!self.playing);
         self.pending_step = self.playing;
     }
 
     fn mix(&mut self, samples: &mut [f32]) {
         let step = self.step();
-        if let (Some(router), Some(project)) = (&mut self.router, &self.project) {
-            router.prepare(
-                step,
-                self.master,
-                project,
-                &self.gain,
-                self.instruments.map(|x| x.is_some()),
-            );
-            let start = router.offset();
-            let end = start + samples.len();
-            self.voices.retain_mut(|voice| {
-                let out = &mut router.input.stems[voice.track].samples[start..end];
-                for pair in out.chunks_exact_mut(2) {
-                    let [l, r] = voice.next();
-                    pair[0] += l;
-                    pair[1] += r;
-                    if voice.envelope.done() {
-                        return false;
-                    }
-                }
-                true
-            });
-            if let Some(font) = self.soundfont.as_mut() {
-                for (i, sampler) in font.samplers.iter_mut().enumerate() {
-                    if sampler.active {
-                        sampler.mix(&mut router.input.stems[i].samples[start..end], [1., 1.]);
-                    }
-                }
-            }
-            router.commit(samples);
-            return;
+        let Some(project) = &self.project else { return };
+        let router = &mut self.router;
+        router.prepare(
+            step,
+            self.master,
+            project,
+            &self.gain,
+            self.instruments.map(|x| x.is_some()),
+        );
+        let start = router.offset();
+        let end = start + samples.len();
+        // Derive automation from the exact transport clock. Device callbacks
+        // and disk blocks may split a curve at different sample positions.
+        for (i, pos) in router.input.positions[start / 2..end / 2]
+            .iter_mut()
+            .enumerate()
+        {
+            *pos = if self.playing {
+                self.position as f64
+                    + (self.phase + i as u64 * self.tempo) as f64 / self.ticks_per_step as f64
+            } else {
+                step
+            };
         }
         self.voices.retain_mut(|voice| {
-            let gain = self.gain[voice.track];
-            for pair in samples.chunks_exact_mut(2) {
-                let [left, right] = voice.next();
-                pair[0] += left * gain[0];
-                pair[1] += right * gain[1];
+            let out = &mut router.input.stems[voice.track].samples[start..end];
+            for pair in out.chunks_exact_mut(2) {
+                let [l, r] = voice.next();
+                pair[0] += l;
+                pair[1] += r;
                 if voice.envelope.done() {
                     return false;
                 }
@@ -709,13 +709,28 @@ impl Engine {
         if let Some(font) = self.soundfont.as_mut() {
             for (i, sampler) in font.samplers.iter_mut().enumerate() {
                 if sampler.active {
-                    sampler.mix(samples, self.gain[i]);
+                    sampler.mix(&mut router.input.stems[i].samples[start..end], [1., 1.]);
                 }
             }
         }
-        for sample in samples {
-            *sample = limit(*sample * self.master);
+        if self.playing {
+            let now =
+                (u64::from(self.position) * self.ticks_per_step + self.phase).div_ceil(self.tempo);
+            for (i, t) in project.tracks.iter().take(MAX_TRACKS).enumerate() {
+                if t.instrument != "audio" || self.instruments[i].is_none() {
+                    continue;
+                }
+                let origin = (u64::from(t.audio.offset) * self.ticks_per_step).div_ceil(self.tempo);
+                let Some(pos) = now.checked_sub(origin) else {
+                    continue;
+                };
+                if let Some(src) = t.audio.pcm.get(pos as usize * 2..) {
+                    let n = src.len().min(end - start);
+                    router.input.stems[i].samples[start..start + n].copy_from_slice(&src[..n]);
+                }
+            }
         }
+        router.commit(samples);
     }
 
     pub fn render(&mut self, interleaved_stereo: &mut [f32]) {
@@ -726,10 +741,7 @@ impl Engine {
             if self.playing && self.pending_step {
                 self.begin_step();
             }
-            let mut frames = count - start;
-            if let Some(g) = self.router.as_ref() {
-                frames = frames.min(g.remaining_frames());
-            }
+            let mut frames = (count - start).min(self.router.remaining_frames());
             if self.playing {
                 let until_next = (self.ticks_per_step - self.phase).div_ceil(self.tempo);
                 frames = frames.min(until_next as usize);
@@ -744,6 +756,10 @@ impl Engine {
                 }
             }
         }
+        if let Some(p) = &self.project {
+            self.mastering
+                .process(&p.mastering, &mut interleaved_stereo[..count * 2]);
+        }
     }
 }
 
@@ -754,6 +770,7 @@ mod tests {
 
     fn track(instrument: &str, step: u32) -> Track {
         Track {
+            audio: Default::default(),
             uid: 0,
             instrument: instrument.into(),
             name: String::new(),
@@ -772,6 +789,8 @@ mod tests {
 
     fn project(tracks: Vec<Track>) -> Arc<Project> {
         Arc::new(Project {
+            mix: Default::default(),
+            mastering: Default::default(),
             bpm: 120.0,
             bars: 1,
             master: 1.0,

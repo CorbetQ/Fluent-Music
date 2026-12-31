@@ -93,6 +93,9 @@ impl Stem {
     }
 }
 pub struct Frame {
+    project: Option<Arc<Project>>,
+    reset_mixer: bool,
+    pub positions: [f64; FRAMES],
     pub stems: Vec<Stem>,
     len: usize,
     step: f64,
@@ -104,6 +107,9 @@ pub struct Frame {
 impl Frame {
     fn new() -> Box<Self> {
         Box::new(Self {
+            project: None,
+            reset_mixer: false,
+            positions: [0.; FRAMES],
             stems: (0..TRACKS).map(|_| Stem::new()).collect(),
             len: 0,
             step: 0.,
@@ -115,6 +121,8 @@ impl Frame {
     }
     fn clear(&mut self) {
         self.len = 0;
+        self.reset_mixer = false;
+        self.project = None;
         for s in &mut self.stems {
             s.samples.fill(0.);
             s.notes.clear();
@@ -140,6 +148,8 @@ impl Frame {
 }
 
 struct Processor {
+    mixer: Box<crate::mixer::Mixer>,
+    stems: Option<crate::stems::Writer>,
     nodes: Vec<Node>,
     events: Vec<Event>,
 }
@@ -148,6 +158,8 @@ impl Processor {
         Self {
             nodes,
             events: Vec::with_capacity(640),
+            mixer: Box::new(crate::mixer::Mixer::new()),
+            stems: None,
         }
     }
     fn run(&mut self, frame: &mut Frame, live: bool) -> Result<(), String> {
@@ -175,7 +187,40 @@ impl Processor {
                 }
             }
         }
-        frame.mixdown();
+        if frame.reset_mixer {
+            self.mixer.reset();
+        }
+        if let Some(p) = frame.project.as_ref().filter(|p| {
+            self.stems.is_some()
+                || !p.mix.tracks.is_empty()
+                || p.mastering.enabled
+                || p.tracks.iter().any(|t| t.instrument == "audio")
+        }) {
+            self.mixer.begin();
+            for s in &mut frame.stems[..frame.count] {
+                if s.active {
+                    let samples = &mut s.samples[..frame.len];
+                    for (i, x) in samples.iter_mut().enumerate() {
+                        *x *= s.gain[i % 2];
+                    }
+                    self.mixer
+                        .track_timed(&p.mix, s.uid, &frame.positions, samples);
+                }
+            }
+            let out = &mut frame.sum[..frame.len];
+            self.mixer.finish(&p.mix, out);
+            if let Some(writer) = &mut self.stems {
+                writer
+                    .block(&self.mixer, frame.len)
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            for x in out {
+                *x *= frame.master;
+            }
+        } else {
+            frame.mixdown();
+        }
         for n in self.nodes.iter_mut().filter(|n| n.config.bus == 0) {
             let result = n.run(
                 &mut frame.sum[..frame.len],
@@ -206,6 +251,7 @@ struct Live {
     seq: u64,
     missed: Arc<AtomicU32>,
     dropped: bool,
+    valid_from: u64,
     #[cfg(test)]
     completed: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -213,7 +259,12 @@ impl Live {
     fn advance(&mut self, input: &mut Box<Frame>) {
         let idx = self.seq as usize % DELAY;
         input.seq = self.seq;
-        input.mixdown();
+        // Never leak muted groups or bypass gain automation during a late reply.
+        if input.project.as_ref().is_some_and(|p| p.mix.active()) {
+            input.sum.fill(0.);
+        } else {
+            input.mixdown();
+        }
         self.dry[idx] = input.sum;
         if self.dropped {
             for stem in &mut input.stems[..input.count] {
@@ -246,7 +297,7 @@ impl Live {
     // Choose the result only when WASAPI actually needs its first sample.
     // A reply arriving between adjacent device callbacks is still on time.
     fn select_output(&mut self) {
-        if self.seq < DELAY as u64 {
+        if self.seq < self.valid_from + DELAY as u64 {
             return;
         }
         let expected = self.seq - DELAY as u64;
@@ -290,6 +341,9 @@ impl Router {
             error: None,
         })
     }
+    pub fn native() -> Box<Self> {
+        Self::new(Mode::Offline(Processor::new(Vec::new())))
+    }
     pub fn live(nodes: Vec<Node>) -> (Box<Self>, Control) {
         let (tx, requests) = mpsc::sync_channel::<Box<Frame>>(DELAY + 1);
         let (answers, rx) = mpsc::sync_channel(POOL);
@@ -323,6 +377,7 @@ impl Router {
             seq: 0,
             missed: missed.clone(),
             dropped: false,
+            valid_from: 0,
             #[cfg(test)]
             completed,
         };
@@ -345,6 +400,15 @@ impl Router {
         }
         Ok(Self::new(Mode::Offline(Processor::new(nodes))))
     }
+    pub fn live_mode(&self) -> bool {
+        matches!(self.mode, Mode::Live(_))
+    }
+    pub fn stems(&mut self) -> &mut Option<crate::stems::Writer> {
+        match &mut self.mode {
+            Mode::Offline(processor) => &mut processor.stems,
+            _ => unreachable!("Offline only"),
+        }
+    }
     pub fn remaining_frames(&self) -> usize {
         FRAMES - self.input.len / 2
     }
@@ -355,12 +419,13 @@ impl Router {
         &mut self,
         step: f64,
         master: f32,
-        p: &Project,
+        p: &Arc<Project>,
         gains: &[[f32; 2]; TRACKS],
         active: [bool; TRACKS],
     ) {
         if self.input.len == 0 {
             self.input.step = step;
+            self.input.project = Some(p.clone());
             self.input.master = master;
         }
         self.input.count = p.tracks.len().min(TRACKS);
@@ -443,12 +508,14 @@ impl Router {
             }
         }
     }
-    pub fn layout_changed(&mut self) {
-        // Drop a partially filled block if track indices no longer address the same buses.
-        self.input.clear();
-        self.reset();
-    }
     pub fn reset(&mut self) {
+        // Ignore queued blocks from before a seek, including any late replies.
+        if let Mode::Live(live) = &mut self.mode {
+            live.current = SILENCE;
+            live.valid_from = live.seq;
+        }
+        self.input.clear();
+        self.input.reset_mixer = true;
         self.remaining.fill([0; 128]);
         for i in 0..TRACKS {
             self.note(i, 4, 0, 0);

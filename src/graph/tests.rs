@@ -83,7 +83,7 @@ fn live_delays_exactly_512_frames_and_uses_matching_dry_audio_when_stalled() {
     };
     live.tx = tx;
     live.rx = reader;
-    engine.router = Some(router);
+    engine.router = router;
     let mut dry = fresh();
     let mut reference = [0.; SAMPLES * 6];
     dry.render(&mut reference);
@@ -165,7 +165,7 @@ fn x64_fixtures_instruments_receive_sequencer_and_live_notes_and_stop_on_seek() 
     for ext in ["clap", "vst3"] {
         let mut engine = Engine::new(48000);
         engine.set_project(demo());
-        engine.router = Some(Router::offline(vec![fixture(ext, 1, 41, true)]).unwrap());
+        engine.router = Router::offline(vec![fixture(ext, 1, 41, true)]).unwrap();
         engine.note_on(0, 69, 100);
         let mut block = [0.; SAMPLES];
         engine.render(&mut block);
@@ -198,7 +198,7 @@ fn x64_fixtures_automated_gain_is_audible_in_the_bounce() {
         slot.params.iter_mut().find(|p| p.id == 7).unwrap().points =
             vec![Point { step: 1, value: 0. }, Point { step: 3, value: 1. }];
         let mut engine = fresh();
-        engine.router = Some(Router::offline(vec![(slot, path)]).unwrap());
+        engine.router = Router::offline(vec![(slot, path)]).unwrap();
         let mut dry = fresh();
         let mut data = [0.; SAMPLES];
         let mut reference = [0.; SAMPLES];
@@ -206,7 +206,7 @@ fn x64_fixtures_automated_gain_is_audible_in_the_bounce() {
             let start = engine.step();
             engine.render(&mut data);
             dry.render(&mut reference);
-            assert!(engine.router.as_ref().unwrap().error.is_none());
+            assert!(engine.router.error.is_none());
             // The electric piano is stereo, so compare to the unprocessed
             // signal of each channel individually. The engine splits at steps.
             let boundary = ((start.floor() + 1. - start) * 2400.).round() as usize;
@@ -239,7 +239,7 @@ fn x64_fixtures_live_chained_latency_and_alignment() {
         node("vst3", 2, 41, false),
         node("clap", 3, 0, false),
     ]);
-    engine.router = Some(router);
+    engine.router = router;
     let mut data = [0.; SAMPLES];
     let mut dry = [0.; SAMPLES];
     for i in 0..32 {
@@ -255,7 +255,7 @@ fn x64_fixtures_live_chained_latency_and_alignment() {
             }
         }
         // Allow the worker to complete, independently of CI wall-clock scheduling.
-        let Mode::Live(live) = &mut engine.router.as_mut().unwrap().mode else {
+        let Mode::Live(live) = &mut engine.router.mode else {
             unreachable!()
         };
         let done = live.completed.clone();
@@ -275,13 +275,31 @@ fn wasapi_silent_chain() {
     let out = Output::start();
     let mut p = (*demo()).clone();
     p.master = 0.;
+    // Also exercise the full native path under the real device deadline.
+    p.mix.groups[0].bus = 1;
+    p.mix.buses[0].comp = true;
+    p.mix.buses[0].eq = true;
+    p.mix.buses[0].mid = -2.;
+    p.mix.tracks = p
+        .tracks
+        .iter()
+        .map(|t| crate::mixer::TrackMix {
+            uid: t.uid,
+            group: 1,
+            sends: [0.3, 0.2],
+            ..Default::default()
+        })
+        .collect();
+    p.mastering.enabled = true;
+    p.mastering.multi = true;
+    p.mastering.limiter = true;
     let (router, ctrl) = Router::live(vec![
         node("clap", 1, 41, true),
         node("vst3", 2, 41, false),
         node("clap", 3, 0, false),
     ]);
     out.tx.send(Command::Project(Arc::new(p))).unwrap();
-    out.tx.send(Command::Router(Some(router))).unwrap();
+    out.tx.send(Command::Router(router)).unwrap();
     out.tx.send(Command::Play(true)).unwrap();
     let start = Instant::now();
     let mut frames = 0;

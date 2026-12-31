@@ -310,6 +310,7 @@ impl Song {
                         let t = self.tracks.len();
                         parts.insert(key, t);
                         self.tracks.push(Track {
+                            audio: Default::default(),
                             uid: 0,
                             name: String::new(),
                             instrument: instrument.into(),
@@ -375,6 +376,7 @@ impl Song {
                 return Err(TOO_MANY.into());
             }
             self.tracks.push(Track {
+                audio: Default::default(),
                 uid: 0,
                 name: String::new(),
                 instrument: label.into(),
@@ -449,6 +451,8 @@ pub fn decode(mut bytes: &[u8]) -> Result<Project, String> {
         return Err("Le fichier ne contient aucune piste de notes MIDI.".into());
     }
     Ok(Project {
+        mix: Default::default(),
+        mastering: Default::default(),
         bpm: 60_000_000.0 / song.micros.unwrap_or(500_000) as f32,
         bars: song.steps.max(1).div_ceil(16),
         tracks: song.tracks,
@@ -471,6 +475,7 @@ mod tests {
 
     fn track(instrument: &str, pitch: u8) -> Track {
         Track {
+            audio: Default::default(),
             uid: 0,
             instrument: instrument.into(),
             name: format!("Essai · {instrument}"),
@@ -492,6 +497,8 @@ mod tests {
         let mut blank = track("lead", 50);
         blank.notes.clear();
         let source = Project {
+            mix: Default::default(),
+            mastering: Default::default(),
             bpm: 107.5,
             bars: 64,
             master: 1.0,
@@ -555,6 +562,8 @@ mod tests {
     #[test]
     fn no_silent_truncation_or_overflow() {
         let mut project = Project {
+            mix: Default::default(),
+            mastering: Default::default(),
             bpm: 120.0,
             bars: 2,
             master: 1.0,

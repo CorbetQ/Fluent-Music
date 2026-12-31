@@ -7,7 +7,8 @@
 <title>Fluent Music</title>
 <style>/*STUDIO_CSS*/
 /*EDITOR_CSS*/
-/*RACK_CSS*/</style>
+/*RACK_CSS*/
+/*MIX_CSS*/</style>
 </head>
 <body>
 <header>
@@ -16,6 +17,7 @@
  <button id="open" title="Ouvrir un projet .fluent (Ctrl + O)">Ouvrir</button>
  <button id="save" title="Enregistrer le projet (Ctrl + S)">Enregistrer</button>
  <button id="import" title="Ouvrir un fichier MIDI à la place du projet actuel">Importer MIDI</button>
+ <button id="audioImport" title="Ajouter un fichier audio sur une nouvelle piste">Importer audio</button>
  <div id="projectName"></div>
  <button id="help" title="Raccourcis et mode d’emploi" data-icon="question">Aide</button>
  <button id="theme" data-icon="sun" title="Changer de thème">Clair</button>
@@ -38,7 +40,7 @@
  <div class="cluster end">
   <div class="meter" aria-label="Niveau stéréo"><div><i></i></div><div><i></i></div></div>
   <button id="midi" title="Exporter les notes MIDI (.mid)">MIDI</button>
-  <button id="wav" class="primary" data-icon="download" title="Exporter le mixage stéréo en WAV">Exporter WAV</button>
+  <button id="wav" class="primary" data-icon="download" aria-haspopup="dialog" title="Exporter le mixage ou les pistes séparées">Exporter l’audio</button>
  </div>
 </section>
 <main>
@@ -53,7 +55,7 @@
   <select id="preset" hidden aria-label="Son SoundFont"></select>
   <div id="bankName">Banques au format .sf2</div>
   <div id="voiceInfo"><svg viewBox="0 0 180 52" id="scope" aria-hidden="true"></svg><strong id="timbre"></strong>
-  <span>Jouer avec le clavier du PC</span><div class="keys" id="keys"></div></div>
+  <span id="keyboardHint">Jouer avec le clavier du PC</span><div class="keys" id="keys"></div></div>
  </aside>
  <section class="panel arrange" aria-label="Arrangement">
   <div class="arrHeader">
@@ -79,10 +81,11 @@
 <div id="split" role="separator" aria-label="Hauteur de l’éditeur" aria-orientation="horizontal" tabindex="0"></div>
 <section class="panel dock">
  <div class="tabs">
-  <button data-mode="piano" data-icon="piano" title="Piano roll (F7)">Piano roll <small>F7</small></button>
+  <button data-mode="piano" data-icon="piano" title="Piano roll (F7)"><span id="noteMode">Piano roll</span> <small>F7</small></button>
   <button data-mode="drums" data-icon="grid" title="Séquenceur de pas (F6)">Rythme <small>F6</small></button>
   <button data-mode="mixer" data-icon="mixer" title="Table de mixage (F8)">Console <small>F8</small></button>
   <button id="trackRack" data-icon="plugin" aria-keyshortcuts="F9" aria-haspopup="dialog" title="Plugins de la piste (F9)">Plugins <small>F9</small></button>
+  <button id="mix" data-icon="mix" aria-keyshortcuts="F10" aria-haspopup="dialog" title="Mixage et mastering (F10)">Mixage <small>F10</small></button>
   <div class="grow"></div>
   <span id="selection"></span>
   <button id="previous" title="Mesure précédente" data-icon="left"></button><span id="current"></span>
@@ -204,6 +207,50 @@
  <div class="fx-row fx-info"><span id="fxStatus" role="status" aria-live="polite"></span>
    <button id="fxCancel" hidden>Annuler</button><div class="grow"></div><span id="fxHealth"></span></div>
 </dialog>
+<dialog id="mixDialog" aria-labelledby="mxTitle">
+ <div class="mx-row mx-head">
+   <span class="mx-logo" data-icon="mix"></span>
+   <strong id="mxTitle">Mixage</strong>
+   <div class="mx-switch" role="group" aria-label="Vue du mixage">
+     <button id="mxStrips" data-view="strips" autofocus>Tranches</button>
+     <button id="mxReturns" data-view="returns">Retours</button>
+     <button id="mxMaster" data-view="mastering">Mastering</button>
+   </div>
+   <span class="grow"></span>
+   <button id="mxUndo" data-icon="undo" title="Annuler (Ctrl + Z)"></button>
+   <button id="mxRedo" data-icon="redo" title="Rétablir (Ctrl + Y)"></button>
+   <span id="mxTime" aria-hidden="true"></span>
+   <button id="mxPlay" data-icon="play">Lecture</button>
+   <button id="mxClose" data-icon="close" title="Fermer (F10 ou Échap)"></button>
+ </div>
+ <div id="mxBody"></div>
+ <div id="mxError" role="alert" hidden></div>
+ <div class="mx-meters" role="group" aria-label="Mesures du signal de sortie">
+   <span class="mx-output" data-icon="sound">Sortie</span>
+   <div class="mx-reading" title="Sonie momentanée"><span>LUFS-M</span><strong id="mxMoment">−∞</strong><i></i></div>
+   <div class="mx-reading" title="Sonie intégrée"><span>LUFS-I</span><strong id="mxIntegrated">−∞</strong><i></i></div>
+   <div class="mx-reading" title="Crête vraie"><span>dBTP</span><strong id="mxPeak">−∞</strong><i></i></div>
+   <button id="mxReset" data-icon="refresh" title="Réinitialiser les mesures de sonie et de crête">Réinitialiser</button>
+ </div>
+</dialog>
+<dialog id="exportDialog" aria-labelledby="exTitle">
+ <div class="mx-row"><span class="mx-logo" data-icon="download"></span><strong id="exTitle">Exporter l’audio</strong>
+   <span class="grow"></span><button id="exClose" title="Fermer" data-icon="close"></button>
+ </div>
+ <p id="exInfo"></p>
+ <div id="exFormats" role="radiogroup" aria-label="Format d’export">
+   <label><input type="radio" name="format" value="wav" checked><strong>WAV</strong><span>PCM</span></label>
+   <label><input type="radio" name="format" value="aiff"><strong>AIFF</strong><span>PCM</span></label>
+   <label><input type="radio" name="format" value="flac"><strong>FLAC</strong><span>Sans perte</span></label>
+   <label><input type="radio" name="format" value="mp3"><strong>MP3</strong><span>Compressé</span></label>
+   <label><input type="radio" name="format" value="ogg"><strong>Ogg</strong><span>Compressé</span></label>
+   <label><input type="radio" name="format" value="stems"><strong>Pistes séparées</strong><span>WAV</span></label>
+ </div>
+ <p id="exSummary" role="status"></p>
+ <div class="mx-row"><span class="grow"></span><button id="exCancel">Annuler</button>
+   <button id="exSave" class="primary" data-icon="folder">Choisir la destination…</button>
+ </div>
+</dialog>
 <dialog id="guide">
  <div class="title"><strong>Composer avec Fluent Music</strong><button id="dismiss" data-icon="close" title="Fermer"></button></div>
  <p>Sélectionne une mesure dans l’arrangement, puis dessine des notes dans le piano roll ou active les pas d’une batterie. Double-clique sur le nom d’une piste pour le modifier.</p>
@@ -216,15 +263,18 @@
  <dt>Ctrl + / − / 0</dt><dd>Agrandir, réduire ou réinitialiser l’interface</dd>
  <dt>F6 · F7 · F8</dt><dd>Rythme · Piano roll · Console</dd>
  <dt>F9 · Maj + F9</dt><dd>Plugins de la piste · Effets de la sortie principale</dd>
+ <dt>F10</dt><dd>Mixage, départs, retours et mastering. Les flèches changent de tranche dans la liste.</dd>
  <dt>Ctrl + S / O</dt><dd>Enregistrer ou ouvrir un projet au format .fluent</dd>
  </dl>
  <p>Dans les plugins, cherche avec Ctrl + F. Choisis un effet ou un instrument avant d’ajouter un module de confiance. Alt + ↑ ou ↓ déplace l’effet sélectionné. Les points d’automatisation suivent la grille de seize pas par mesure.</p>
- <p>Version de développement · 4/4 · 64 mesures · 32 pistes · WAV stéréo 48 kHz / 16 bits · MIDI 0 et 1 à tempo fixe.</p>
+ <p>Importer audio ajoute une piste. Son décalage se règle en doubles croches dans l’éditeur de forme d’onde. L’export audio propose le mixage ou les pistes et les deux retours en fichiers WAV séparés.</p>
+ <p>Version de développement · 4/4 · 64 mesures · 32 pistes · 48 kHz stéréo · MIDI 0 et 1 à tempo fixe.</p>
 </dialog>
 <script>/*CHECK*/
 window.addEventListener("error",function(e){ if(window.checkMode) window.chrome.webview.postMessage({type:"check",ok:false,error:e.message,line:e.lineno}); });
 /*EDITOR_JS*/
 </script>
 <script>/*RACK_JS*/</script>
+<script>/*MIX_JS*/</script>
 <script>/*STUDIO_JS*/</script>
 </body></html>

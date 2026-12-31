@@ -1,8 +1,12 @@
-# Fluent Music 0.3.0 · Mentions des composants tiers
+# Fluent Music 0.4.0 · Mentions des composants tiers
 
 La passerelle contient des adaptateurs Rust pour les interfaces [VST 3](https://github.com/steinbergmedia/vst3_pluginterfaces) et [CLAP](https://github.com/free-audio/clap). Les deux modules de démonstration sont fournis avec leurs sources dans le projet. Aucun plugin d’éditeur tiers n’est inclus.
 
 Cette préversion locale réunit le studio Windows ARM64 et la passerelle x64. La [licence MPL 2.0](LICENSE) couvre le code propre à Fluent Music. Les composants tiers conservent leurs licences respectives.
+
+## Formats audio
+
+La passerelle x64 charge dynamiquement la bibliothèque [libsndfile 1.2.2](https://github.com/libsndfile/libsndfile/releases/tag/1.2.2) pour l’import et l’export. Les mentions, les licences et les liens vers les sources sont regroupés dans [CODECS.txt](CODECS.txt). La DLL est récupérée par le script de construction pour l’essai local. Le dépôt Git contient uniquement les sources des adaptateurs et les notices. Avant toute redistribution publique des binaires, vérifier la disponibilité des sources correspondantes de tous les composants. FFmpeg intervient uniquement dans les tests indépendants.
 
 ## Dépendances Rust
 

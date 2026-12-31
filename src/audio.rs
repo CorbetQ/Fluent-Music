@@ -12,7 +12,8 @@ use std::{
 use windows::Win32::{Media::Audio::*, System::Com::*};
 pub const RATE: u32 = 48_000;
 pub enum Command {
-    Router(Option<Box<crate::graph::Router>>),
+    MeterReset,
+    Router(Box<crate::graph::Router>),
     Project(Arc<Project>),
     Preview(Arc<Project>),
     Font(Option<PreparedSoundFont>),
@@ -24,6 +25,7 @@ pub enum Command {
 }
 #[derive(Default)]
 pub struct Meter {
+    pub loudness: [AtomicU32; 3],
     pub step: AtomicU64,
     pub left: AtomicU32,
     pub right: AtomicU32,
@@ -95,6 +97,7 @@ fn commands(
 ) -> bool {
     for _ in 0..128 {
         match rx.try_recv() {
+            Ok(Command::MeterReset) => s.mastering.reset_meter(),
             Ok(Command::Router(router)) => s.router = router,
             Ok(Command::Project(p)) => s.set_project(p),
             Ok(Command::Preview(p)) => {
@@ -164,7 +167,7 @@ unsafe fn stream(
         // Pace plugin submissions so the first reply has time to arrive before
         // we consume the fourth block. Keep extra room to catch up after stalls.
         let free = size.saturating_sub(client.GetCurrentPadding()?);
-        let routed = s.router.is_some();
+        let routed = s.router.live_mode();
         let n = if routed {
             free.min(crate::effect::FRAMES as u32)
         } else {
@@ -189,6 +192,9 @@ unsafe fn stream(
             sink.ReleaseBuffer(n, 0)?;
             #[cfg(test)]
             meter.rendered.fetch_add(n.into(), Relaxed);
+            for (m, x) in meter.loudness.iter().zip(s.mastering.readings()) {
+                m.store(x.to_bits(), Relaxed);
+            }
             meter.step.store(s.step().to_bits(), Relaxed);
             meter.left.store(peaks[0].to_bits(), Relaxed);
             meter.right.store(peaks[1].to_bits(), Relaxed);

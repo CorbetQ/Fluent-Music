@@ -1,15 +1,15 @@
 # Installer Fluent Music sur Windows 11 ARM64
 
-Pour essayer le studio sans modifier la confiance de Windows, extraire l’archive portable et lancer **Fluent-Music.exe**. Garder `fluent-bridge.exe` dans le même dossier. Le studio utilise [Microsoft Edge WebView2 Runtime](https://learn.microsoft.com/fr-fr/microsoft-edge/webview2/concepts/distribution), installé séparément sur le PC.
+Pour essayer le studio sans modifier la confiance de Windows, extraire l’archive portable et lancer **Fluent-Music.exe**. Garder **fluent-bridge.exe**, **sndfile.dll**, **CODECS.txt**, **CLAP** et **VST3** dans le même dossier. Le studio utilise [Microsoft Edge WebView2 Runtime](https://learn.microsoft.com/fr-fr/microsoft-edge/webview2/concepts/distribution), installé séparément sur le PC.
 
 ## Installation locale avec le paquet MSIX
 
-Le paquet de développement **0.3.0.0** ajoute Fluent Music au menu Démarrer. Il contient le studio ARM64, la passerelle x64 et deux modules de démonstration VST3 et CLAP. Le studio s’exécute avec les droits du compte qui le lance. Le paquet porte une signature autosignée, sans certification publique de l’identité de l’éditeur.
+Le paquet de développement **0.4.0.0** ajoute Fluent Music au menu Démarrer. Il contient le studio ARM64, la passerelle x64, les codecs audio et deux modules de démonstration VST3 et CLAP. Le studio s’exécute avec les droits du compte qui le lance. Le paquet porte une signature autosignée, sans certification publique de l’identité de l’éditeur.
 
 | Fichier | Rôle |
 | --- | --- |
-| `Fluent-Music-0.3.0.0-Windows-ARM64.msix` | Paquet signé pour Windows 11 ARM64 |
-| `Fluent-Music-0.3.0.0-Windows-ARM64.cer` | Certificat public du même paquet, sans clé privée |
+| `Fluent-Music-0.4.0.0-Windows-ARM64.msix` | Paquet signé pour Windows 11 ARM64 |
+| `Fluent-Music-0.4.0.0-Windows-ARM64.cer` | Certificat public du même paquet, sans clé privée |
 
 ### Contrôler la provenance
 
@@ -18,7 +18,7 @@ Utiliser une paire de fichiers produite localement ou reçue d’une source de c
 Dans PowerShell, depuis le dossier contenant les deux fichiers, afficher les empreintes avec cette commande.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\Fluent-Music-0.3.0.0-Windows-ARM64.msix, .\Fluent-Music-0.3.0.0-Windows-ARM64.cer | Format-List Path, Hash
+Get-FileHash -Algorithm SHA256 -LiteralPath .\Fluent-Music-0.4.0.0-Windows-ARM64.msix, .\Fluent-Music-0.4.0.0-Windows-ARM64.cer | Format-List Path, Hash
 ```
 
 ### Installer sur un PC de test
@@ -34,7 +34,7 @@ Pour retirer cette version, sauvegarder les projets puis désinstaller Fluent Mu
 
 ## Construire et vérifier le MSIX
 
-Sur Windows, préparer les deux exécutables de `dist` selon [BUILD.md](BUILD.md). Utiliser PowerShell 7.4 ou ultérieur et le SDK Windows 11 avec [MakeAppx](https://learn.microsoft.com/fr-fr/windows/msix/package/create-app-package-with-makeappx-tool) et [SignTool](https://learn.microsoft.com/fr-fr/windows/msix/package/sign-app-package-using-signtool). Exécuter les commandes depuis la racine des sources.
+Sur Windows, préparer les exécutables, les codecs et les deux modules de `dist` selon [BUILD.md](BUILD.md). Utiliser PowerShell 7.4 ou ultérieur et le SDK Windows 11 avec [MakeAppx](https://learn.microsoft.com/fr-fr/windows/msix/package/create-app-package-with-makeappx-tool) et [SignTool](https://learn.microsoft.com/fr-fr/windows/msix/package/sign-app-package-using-signtool). Exécuter les commandes depuis la racine des sources.
 
 Pour un essai isolé dans `target\msix\test`, sans remplacer les fichiers de `dist`, lancer les deux commandes suivantes.
 
@@ -52,6 +52,6 @@ pwsh -NoProfile -File .\tools\msix.ps1 -VerifyOnly
 
 **Chaque construction génère une nouvelle paire de clés.** Le certificat de signature est valable six mois. La clé privée passe par un PFX chiffré, placé dans le dossier temporaire local hors du dépôt et de OneDrive, puis supprimé après signature. Conserver ensemble le MSIX, son certificat public et leurs empreintes. Pour un nouvel essai du même numéro de version, désinstaller d’abord la version précédente et contrôler le nouveau certificat.
 
-Le contrôle vérifie les architectures des exécutables, la signature CMS, le certificat public, les métadonnées signées et les blocs des dix fichiers emballés. Il compare aussi chaque fichier aux sources et aux binaires locaux. Si ces derniers ont changé, utiliser la révision et les exécutables exacts ayant servi à la construction.
+Le contrôle vérifie les architectures des exécutables, la signature CMS, le certificat public, les métadonnées signées et les blocs des douze fichiers emballés. Il compare aussi chaque fichier aux sources et aux binaires locaux. Si ces derniers ont changé, utiliser la révision et les exécutables exacts ayant servi à la construction.
 
 L’option `-VerifyOnly` ne confère aucune confiance au certificat et n’installe rien. Tant que Windows ne reconnaît pas le certificat de test, son contrôle de confiance peut signaler une racine non approuvée. Un contrôle d’intégrité réussi ne remplace ni l’essai d’installation ni une signature adaptée à une diffusion publique.

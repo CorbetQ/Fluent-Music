@@ -7,9 +7,9 @@ use std::sync::Arc;
 const RATE: u32 = 48_000;
 const FRAME_BYTES: usize = 4;
 const BLOCK: usize = 2048;
-const MAX_TAIL: usize = RATE as usize * 8;
+pub const MAX_TAIL: usize = RATE as usize * 80;
 const FADE: usize = RATE as usize / 50;
-const QUIET: usize = RATE as usize / 4;
+const QUIET: usize = RATE as usize * 5 / 4;
 
 fn header(data_bytes: u32) -> Vec<u8> {
     let mut h = Vec::with_capacity(44);
@@ -47,13 +47,13 @@ fn write_stream<W: Write + Seek>(
         let tail = at >= frames;
         let n = BLOCK.min(if tail { limit - at } else { frames - at });
         engine.render(&mut stereo[..2 * n]);
-        if let Some(error) = engine.router.as_mut().and_then(|r| r.error.take()) {
+        if let Some(error) = engine.router.error.take() {
             return Err(io::Error::other(error));
         }
         let mut used = if tail { 0 } else { n };
         for i in 0..n {
             // Fondu de sécurité sur les 20 dernières ms d'une banque SF2
-            // dont le son ne s'éteindrait pas dans les huit secondes.
+            // dont le son ne s'éteindrait pas dans les 80 secondes.
             let gain = (limit - at - i - 1).min(FADE) as f32 / FADE as f32;
             for ch in 0..2 {
                 let sample = (stereo[2 * i + ch] * gain * 32768.0).round() as i16;
@@ -99,6 +99,53 @@ pub fn render_routed<W: Write + Seek>(
     font: Option<PreparedSoundFont>,
     list: Vec<(crate::model::Slot, std::path::PathBuf)>,
 ) -> Result<(), String> {
+    let mut engine = prepare(project, font, list)?;
+    let frames = engine.arrangement_frames() as usize;
+    write_stream(target, &mut engine, frames)
+        .map_err(|e| format!("Échec de l’écriture du fichier WAV. {e}"))
+}
+pub fn stems(
+    dir: &std::path::Path,
+    project: Arc<Project>,
+    font: Option<PreparedSoundFont>,
+    list: Vec<(crate::model::Slot, std::path::PathBuf)>,
+) -> Result<(), String> {
+    let mut engine = prepare(
+        project.clone(),
+        font,
+        list.into_iter().filter(|(s, _)| s.bus != 0).collect(),
+    )?;
+    let frames = engine.arrangement_frames() as usize;
+    *engine.router.stems() =
+        Some(crate::stems::Writer::new(dir, &project, frames).map_err(|e| e.to_string())?);
+    let mut stereo = [0.; BLOCK * 2];
+    let mut remaining = frames + MAX_TAIL;
+    while remaining > 0 {
+        let n = remaining.min(BLOCK);
+        engine.render(&mut stereo[..n * 2]);
+        let router = &mut engine.router;
+        if let Some(e) = router.error.take() {
+            return Err(e);
+        }
+        if router.stems().as_ref().unwrap().silent() >= QUIET {
+            break;
+        }
+        remaining -= n;
+    }
+    engine
+        .router
+        .stems()
+        .take()
+        .unwrap()
+        .finish()
+        .map_err(|e| e.to_string())
+}
+fn prepare(
+    project: Arc<Project>,
+    font: Option<PreparedSoundFont>,
+    list: Vec<(crate::model::Slot, std::path::PathBuf)>,
+) -> Result<Engine, String> {
+    project.validate()?;
     let solo = project.tracks.iter().any(|t| t.solo);
     if font.is_none()
         && project.tracks.iter().any(|t| {
@@ -115,21 +162,20 @@ pub fn render_routed<W: Write + Seek>(
     }
     let mut engine = Engine::new(RATE);
     if !list.is_empty() {
-        engine.router = Some(crate::graph::Router::offline(list)?);
+        engine.router = crate::graph::Router::offline(list)?;
     }
     engine.set_project(project);
     if engine.set_soundfont(font).is_some() {
-        return Err("La banque SF2 doit être préparée à 48 kHz pour l’export WAV.".into());
+        return Err("La banque SF2 doit être préparée à 48 kHz pour l’export audio.".into());
     }
     engine.set_looping(false);
     engine.set_playing(true);
     let frames = engine.arrangement_frames();
     // 64 mesures à 30 BPM en 4/4. Le RIFF reste largement sous les 4 Gio.
     if frames == 0 || frames > 512 * u64::from(RATE) {
-        return Err("La durée du projet dépasse la limite de l’export WAV.".into());
+        return Err("La durée du projet dépasse la limite de l’export audio.".into());
     }
-    write_stream(target, &mut engine, frames as usize)
-        .map_err(|e| format!("Échec de l’écriture du fichier WAV : {e}"))
+    Ok(engine)
 }
 
 #[cfg(test)]
@@ -140,10 +186,13 @@ mod tests {
 
     fn project(instrument: &str, mute: bool) -> Arc<Project> {
         Arc::new(Project {
+            mix: Default::default(),
+            mastering: Default::default(),
             bpm: 300.0,
             bars: 1,
             master: 1.0,
             tracks: vec![Track {
+                audio: Default::default(),
                 uid: 0,
                 name: "Essai".into(),
                 instrument: instrument.into(),

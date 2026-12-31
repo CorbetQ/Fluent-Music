@@ -148,7 +148,7 @@
       item.style.setProperty("--ed-track", master ? "var(--accent)" : api.color(i));
       if (master) {
         box(item, "ed-strip-name", "Master");
-        box(item, "ed-stereo", "Stéréo");
+        button(item, "ed-openmix", "Mastering", "Ouvrir le mastering", () => api.openMix("mastering"));
         level(
           item,
           api,
@@ -199,6 +199,7 @@
         );
         b.setAttribute("aria-pressed", !!t[k]);
       }
+      button(switches, "ed-openmix", "Mix", "Tranche de mixage de " + t.name, () => api.openMix("strips", i));
       trackLevel(item, api, t, i, true);
       const ctrl = box(item, "ed-pan");
       const val = node(ctrl, "output", "", panText(t.pan));
@@ -382,11 +383,7 @@
     const down = iconButton(toolbar, "M5 8l7 7 7-7", "Descendre d’une octave", () => shift(-12), "down");
     const bounds = node(toolbar, "span", "ed-bounds");
     const up = iconButton(toolbar, "M5 16l7-7 7 7", "Monter d’une octave", () => shift(12), "up");
-    const hint = box(
-      toolbar,
-      "ed-help",
-      "Clic pour écrire · glisser pour déplacer · bord droit pour étirer",
-    );
+    const hint = box(toolbar, "ed-help", "Clic pour écrire · glisser pour déplacer · bord droit pour étirer");
     hint.title = "Clic droit ou Suppr pour retirer une note. Flèches pour naviguer, Entrée pour écrire.";
     const trash = iconButton(
       toolbar,
@@ -436,9 +433,7 @@
       );
     }
     function collision(n, skip) {
-      return track.notes.some(
-        (other) => other !== skip && other.pitch === n.pitch && other.step === n.step,
-      );
+      return track.notes.some((other) => other !== skip && other.pitch === n.pitch && other.step === n.step);
     }
     function save(original, n) {
       if (collision(n, original)) {
@@ -701,13 +696,7 @@
       const from = cell(e);
       const original = el ? track.notes[Number(el.dataset.noteIndex)] : null;
       const edit = original ? { ...original } : { ...from, length: 1, velocity: 100 };
-      const kind = vel
-        ? "velocity"
-        : !original
-          ? "new"
-          : e.target.closest(".ed-resize")
-            ? "resize"
-            : "move";
+      const kind = vel ? "velocity" : !original ? "new" : e.target.closest(".ed-resize") ? "resize" : "move";
       if (!el) el = box(notes, "ed-note");
       if (original) el.focus({ preventScroll: true });
       select(original);
@@ -743,6 +732,7 @@
     mounted = { host };
     const track = api.project.tracks[api.trackIndex];
     if (api.mode === "mixer") return mixer(host, api);
+    if (track?.instrument === "audio" && api.mode !== "drums") return api.editAudio(root, track);
     if (!track) {
       box(host, "ed-empty", "Sélectionnez une piste à éditer.");
       return;

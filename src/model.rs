@@ -3,6 +3,10 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Project {
+    #[serde(default)]
+    pub mix: crate::mixer::MixSettings,
+    #[serde(default)]
+    pub mastering: crate::mastering::MasterSettings,
     pub bpm: f32,
     pub bars: u32,
     pub tracks: Vec<Track>,
@@ -10,6 +14,8 @@ pub struct Project {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Track {
+    #[serde(flatten, default)]
+    pub audio: AudioClip,
     #[serde(default)]
     pub uid: u32,
     pub name: String,
@@ -20,6 +26,20 @@ pub struct Track {
     pub solo: bool,
     pub notes: Vec<Note>,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioClip {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub media: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub peaks: Vec<f32>,
+    pub offset: u32,
+    pub frames: u32,
+    #[serde(skip)]
+    pub pcm: std::sync::Arc<Vec<f32>>,
+}
+pub const MAX_AUDIO_FRAMES: usize = 600 * 48_000;
+pub const MAX_PROJECT_SAMPLES: usize = 128 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Note {
     pub step: u32,
@@ -157,6 +177,8 @@ impl Project {
         {
             return Err("Projet non valide. Limites actuelles de 1 à 64 mesures, 30 à 300 BPM et 1 à 32 pistes.".into());
         }
+        self.mix.validate()?;
+        self.mastering.validate()?;
         let mut seen = std::collections::HashSet::new();
         if self
             .tracks
@@ -168,12 +190,31 @@ impl Project {
         let mut count = 0;
         for t in &self.tracks {
             count += t.notes.len();
+            let a = &t.audio;
+            if t.instrument == "audio" {
+                if !t.notes.is_empty()
+                    || a.media.is_empty()
+                    || a.media.len() > 64
+                    || !a
+                        .media
+                        .bytes()
+                        .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_'))
+                    || !(1..=MAX_AUDIO_FRAMES).contains(&(a.frames as usize))
+                    || a.offset >= self.bars * 16
+                    || a.peaks.len() > 2048
+                    || a.peaks.iter().any(|v| !(0.0..=1.0).contains(v))
+                {
+                    return Err("Clip audio ou position hors limites.".into());
+                }
+            } else if !a.media.is_empty() || !a.peaks.is_empty() || a.frames != 0 {
+                return Err("Échantillon associé à une piste MIDI.".into());
+            }
             if t.name.len() > 1024
                 || !(0.0..=1.5).contains(&t.volume)
                 || !(-1.0..=1.0).contains(&t.pan)
                 || !matches!(
                     t.instrument.as_str(),
-                    "keys" | "bass" | "lead" | "pad" | "kick" | "snare" | "hat" | "sf2"
+                    "keys" | "bass" | "lead" | "pad" | "kick" | "snare" | "hat" | "sf2" | "audio"
                 )
             {
                 return Err("Instrument ou réglage de piste non valide.".into());
@@ -198,10 +239,13 @@ mod tests {
     #[test]
     fn rejects_overflow() {
         let p = Project {
+            mix: Default::default(),
+            mastering: Default::default(),
             bpm: 120.,
             bars: 1,
             master: 1.,
             tracks: vec![Track {
+                audio: Default::default(),
                 uid: 0,
                 name: "a".into(),
                 instrument: "pad".into(),

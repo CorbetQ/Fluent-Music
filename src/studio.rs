@@ -1,9 +1,8 @@
 use crate::{
     audio::{Command, Output, RATE},
     engine::PreparedSoundFont,
-    files, midi,
+    files, media, midi,
     model::{FontRef, Project},
-    wav,
 };
 use rustysynth::SoundFont;
 use serde_json::{json, Value};
@@ -23,9 +22,16 @@ fn choose(hwnd: HWND, ext: &str, save: bool) -> Option<PathBuf> {
         "mid" => "Fichier MIDI",
         "sf2" => "Banque SoundFont",
         "wav" => "Audio Wave",
+        "aiff" => "Audio AIFF",
+        "mp3" => "MP3",
+        "ogg" => "Ogg Vorbis",
+        "flac" => "Audio FLAC",
         _ => "Projet Fluent Music",
     };
-    let filter = if ext == "fx" {
+    let filter = if ext == "audio" {
+        "Audio (WAV, AIFF, FLAC, MP3, Ogg Vorbis)\0*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.oga\0\0"
+            .to_string()
+    } else if ext == "fx" {
         "Effets Windows x64 (*.vst3, *.clap)\0*.vst3;*.clap\0VST3\0*.vst3\0CLAP\0*.clap\0\0"
             .to_string()
     } else {
@@ -39,7 +45,7 @@ fn choose(hwnd: HWND, ext: &str, save: bool) -> Option<PathBuf> {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
         lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrDefExt: if ext == "fx" {
+        lpstrDefExt: if matches!(ext, "fx" | "audio") {
             PCWSTR::null()
         } else {
             PCWSTR(suffix.as_ptr())
@@ -71,7 +77,10 @@ fn choose(hwnd: HWND, ext: &str, save: bool) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..n])))
 }
 
+type ImportResult = Result<(String, crate::model::AudioClip), String>;
 pub struct Studio {
+    media: std::collections::HashMap<String, Arc<Vec<f32>>>,
+    importing: Option<std::sync::mpsc::Receiver<ImportResult>>,
     output: Output,
     project: Option<Arc<Project>>,
     bank: Option<Arc<SoundFont>>,
@@ -89,6 +98,8 @@ impl Studio {
         catalog.start();
         Self {
             catalog,
+            media: Default::default(),
+            importing: None,
             output: Output::start(),
             project: None,
             bank: None,
@@ -107,6 +118,30 @@ impl Studio {
             .map_err(|_| "Le moteur audio est arrêté.".into())
     }
     pub fn tick(&mut self) -> Value {
+        if let Some(rx) = &self.importing {
+            let result = match rx.try_recv() {
+                Ok(v) => Some(v),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Import audio interrompu.".into()))
+                }
+                _ => None,
+            };
+            if let Some(res) = result {
+                self.importing = None;
+                return match res {
+                    Ok((name, a)) => {
+                        if self.media.values().map(|x| x.len()).sum::<usize>() + a.pcm.len()
+                            > crate::model::MAX_PROJECT_SAMPLES
+                        {
+                            return json!({"type":"error","message":"Limite de 512 Mio audio. Enregistre et rouvre le projet pour libérer les clips supprimés."});
+                        }
+                        self.media.insert(a.media.clone(), a.pcm);
+                        json!({"type":"audioImported","name":name,"media":a.media,"frames":a.frames,"peaks":a.peaks})
+                    }
+                    Err(e) => json!({"type":"error","message":e}),
+                };
+            }
+        }
         if let Some(rx) = &self.exporting {
             match rx.try_recv() {
                 Ok(result) => {
@@ -116,7 +151,7 @@ impl Studio {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.exporting = None;
-                    return json!({"type":"wavError","message":"Export WAV interrompu."});
+                    return json!({"type":"wavError","message":"Export audio interrompu."});
                 }
                 _ => {}
             }
@@ -142,14 +177,22 @@ impl Studio {
         }
         let m = &self.output.meter;
         json!({
-            "type":"meter","step":f64::from_bits(m.step.load(Relaxed)),
+            "type":"meter","loudness":m.loudness.each_ref().map(|x|f32::from_bits(x.load(Relaxed))),"step":f64::from_bits(m.step.load(Relaxed)),
             "left":f32::from_bits(m.left.load(Relaxed)), "right":f32::from_bits(m.right.load(Relaxed)),
             "frames":m.buffer_frames.load(Relaxed), "latency_us":m.stream_latency_us.load(Relaxed),
             "status":self.status,"missed":self.rack.missed()
         })
     }
-    fn set_project(&mut self, p: Project) -> Result<(), String> {
+    fn set_project(&mut self, mut p: Project) -> Result<(), String> {
         p.validate()?;
+        for t in p.tracks.iter_mut().filter(|t| t.instrument == "audio") {
+            let pcm = self
+                .media
+                .get(&t.audio.media)
+                .filter(|pcm| pcm.len() == t.audio.frames as usize * 2)
+                .ok_or("Clip audio introuvable.")?;
+            t.audio.pcm = pcm.clone();
+        }
         let p = Arc::new(p);
         self.send(Command::Project(p.clone()))?;
         self.project = Some(p);
@@ -209,7 +252,24 @@ impl Studio {
                     return Ok(v);
                 }
             }
+            "meterReset" => self.send(Command::MeterReset)?,
+            "audioImport" => {
+                if self.importing.is_some() {
+                    return Err("Un import est déjà en cours.".into());
+                }
+                let Some(path) = choose(hwnd, "audio", false) else {
+                    return Ok(Value::Null);
+                };
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.importing = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(media::import(&path));
+                });
+                return Ok(json!({"type":"importing"}));
+            }
             "new" => {
+                self.importing = None;
+                self.media.clear();
                 self.reference = None;
                 self.bank = None;
                 self.send(Command::Font(None))?;
@@ -255,10 +315,13 @@ impl Studio {
             }
             "preview" => {
                 let p = Project {
+                    mix: Default::default(),
+                    mastering: Default::default(),
                     bpm: 120.,
                     bars: 1,
                     master: 0.7,
                     tracks: vec![crate::model::Track {
+                        audio: Default::default(),
                         uid: 0,
                         name: "Aperçu".into(),
                         instrument: msg["instrument"].as_str().unwrap_or("").into(),
@@ -288,11 +351,10 @@ impl Studio {
                 else {
                     return Ok(Value::Null);
                 };
-                let data = files::read(&path)?;
                 let (p, r, fx) = if from_midi {
-                    (midi::decode(&data)?, None, vec![])
+                    (midi::decode(&files::read(&path)?)?, None, vec![])
                 } else {
-                    let doc = files::parse(&data)?;
+                    let doc = files::load(&path)?;
                     {
                         let mut slots = doc.slots;
                         if slots.is_empty() {
@@ -332,6 +394,13 @@ impl Studio {
                 }
                 self.send(Command::Play(false))?;
                 self.send(Command::Seek(0))?;
+                self.importing = None;
+                self.media = p
+                    .tracks
+                    .iter()
+                    .filter(|t| t.instrument == "audio")
+                    .map(|t| (t.audio.media.clone(), t.audio.pcm.clone()))
+                    .collect();
                 self.set_project(p)?;
                 self.rack.reset(&self.output, fx);
                 self.dirty = from_midi;
@@ -340,11 +409,18 @@ impl Studio {
                 );
             }
             "save" | "wav" | "midi" => {
+                let format = msg["format"].as_str().unwrap_or("wav").to_owned();
                 let effect = if key == "wav" {
+                    if !matches!(
+                        format.as_str(),
+                        "wav" | "flac" | "aiff" | "ogg" | "mp3" | "stems"
+                    ) {
+                        return Err("Format audio inconnu.".into());
+                    }
                     if self.exporting.is_some() {
                         return Err("Un export est déjà en cours.".into());
                     }
-                    self.rack.export()?
+                    self.rack.export(format == "stems")?
                 } else {
                     vec![]
                 };
@@ -353,6 +429,7 @@ impl Studio {
                 self.set_project(current)?;
                 let p = self.project.as_ref().ok_or("Projet absent.")?;
                 let ext = match key.as_str() {
+                    "wav" if format != "stems" => format.as_str(),
                     "wav" => "wav",
                     "midi" => "mid",
                     _ => "fluent",
@@ -391,14 +468,8 @@ impl Studio {
                         let (tx, rx) = std::sync::mpsc::channel();
                         self.exporting = Some(rx);
                         std::thread::spawn(move || {
-                            let result = files::write(&path, |f| {
-                                if effect.is_empty() {
-                                    wav::render(f, project, ready)
-                                } else {
-                                    wav::render_routed(f, project, ready, effect)
-                                }
-                            });
-                            let _=tx.send(result.map(|_|json!({"type":"written","kind":"wav","file":path.file_name().unwrap_or_default().to_string_lossy()})));
+                            let result = media::export(&path, &format, project, ready, effect);
+                            let _=tx.send(result.map(|message|json!({"type":"written","kind":"wav","message":message,"file":path.file_name().unwrap_or_default().to_string_lossy()})));
                         });
                         return Ok(json!({"type":"exporting"}));
                     }

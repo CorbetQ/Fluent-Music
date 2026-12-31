@@ -43,6 +43,7 @@
     power: "M12 2v10M6 5a9 9 0 1 0 12 0",
     pin: "M8 3h8v4l-4 4-4-4zM12 11v10M3 16h6m6 0h6",
     pop: "M11 5H4v15h15v-7m1-9-9 9m2-9h7v7",
+    mix: "M3 8v8m4-13v18m5-15v12m5-15v18m4-13v8",
   };
   function icon(el, key) {
     el.querySelector("svg")?.remove();
@@ -110,6 +111,7 @@
     dirty = false,
     playing = false,
     recording = false,
+    importing = false,
     looping = true;
   let undo = [],
     redo = [],
@@ -136,6 +138,30 @@
     },
   });
   const playsDrum = (t) => isDrum(t) && !rack.instrument(t.uid);
+  const isAudio = (t) => t.instrument === "audio";
+  const mix = window.createFluentMix({
+    icon,
+    post,
+    begin,
+    changed,
+    mutate,
+    notify,
+    releaseKeys,
+    play,
+    seek,
+    color,
+    db,
+    project: () => project,
+    index: () => trackIndex,
+    position: () => position,
+    playing: () => playing,
+    history: (redo) => run(redo ? "redo" : "undo"),
+    rack: (uid) => rack.open(uid),
+    live() {
+      dirty = true;
+      sync();
+    },
+  });
   const snapshot = () => JSON.stringify({ project, trackIndex, bar, mode });
   // A basic, editable drum grid to check the kit. Nothing plays until the user presses Play.
   for (let m = 0; m < project.bars; m++) {
@@ -182,6 +208,7 @@
     redo = [];
   }
   function sync() {
+    mix.normalize(project);
     post("sync", { project, dirty });
   }
   function changed() {
@@ -213,6 +240,11 @@
   }
   function audition(index, pitch, velocity = 102) {
     if (window.checkMode) return;
+    if (isAudio(project.tracks[index])) {
+      seek(project.tracks[index].offset);
+      play(true);
+      return;
+    }
     const k = `${index}-${pitch}`;
     clearTimeout(soundTimers.get(k));
     post("on", { track: index, pitch, velocity });
@@ -267,6 +299,8 @@
     };
   }
   function assign(instrument) {
+    if (isAudio(track()))
+      return notify("Sélectionne une piste MIDI ou ajoute une piste pour y affecter un instrument.");
     if (instrument === "sf2" && !bank) {
       post("sf2");
       return;
@@ -306,6 +340,13 @@
         }
       });
       icon(play, "play");
+    }
+    $("keys").hidden = isAudio(track());
+    $("keyboardHint").hidden = isAudio(track());
+    if (isAudio(track())) {
+      $("timbre").textContent = "Piste audio";
+      $("scope").innerHTML = mix.waveform(track(), 0, 1, 180, 52, color(trackIndex));
+      return;
     }
     $("timbre").textContent =
       rack.instrument(track().uid)?.name ??
@@ -369,6 +410,7 @@
     header.innerHTML = `<strong>${project.tracks.length} pistes</strong><span>FX · Muet · Solo · Gain</span>`;
     project.tracks.forEach((t, i) => {
       const lane = div(root, "lane" + (i === trackIndex ? " active" : ""));
+      lane.classList.toggle("audio-track", isAudio(t));
       lane.style.setProperty("--shade", color(i));
       const measures = Array.from({ length: project.bars }, () => []);
       for (const note of t.notes)
@@ -401,7 +443,8 @@
           root.querySelector(".cellSel").focus({ preventScroll: true });
           reveal();
         };
-        if (notes.length) drawClip(b, notes, t, i, m);
+        if (isAudio(t)) mix.audioCell(b, t, m);
+        else if (notes.length) drawClip(b, notes, t, i, m);
       });
       const row = div(root, "track" + (i === trackIndex ? " active" : ""));
       row.dataset.bus = t.uid;
@@ -474,8 +517,15 @@
     $("next").disabled = bar === project.bars - 1;
     $("add").disabled = project.tracks.length >= 32;
     $("remove").disabled = project.tracks.length === 1;
-    $("duplicate").disabled = bar === project.bars - 1;
-    $("paste").disabled = clipboard === null;
+    $("audioImport").disabled = importing || project.tracks.length >= 32;
+    $("duplicate").disabled = bar === project.bars - 1 || isAudio(track());
+    $("paste").disabled = clipboard === null || isAudio(track());
+    $("clear").disabled = $("copy").disabled = $("rec").disabled = isAudio(track());
+    if (isAudio(track()) && recording) record(false);
+    $("noteMode").textContent = isAudio(track()) ? "Audio" : "Piano roll";
+    const noteTab = $("noteMode").parentElement;
+    noteTab.title = $("noteMode").textContent + " (F7)";
+    icon(noteTab, isAudio(track()) ? "mix" : "piano");
     $("selection").textContent = track().name;
     $("current").textContent = `${bar + 1} / ${project.bars}`;
     for (const b of all("[data-mode]")) {
@@ -505,6 +555,8 @@
       begin,
       changed,
       audition,
+      openMix: mix.open,
+      editAudio: mix.editAudio,
     });
   }
   function rename(i) {
@@ -550,6 +602,7 @@
       `${String(Math.floor(s / 16) + 1).padStart(2, "0")}.${(Math.floor(s / 4) % 4) + 1}.${(s % 4) + 1}`;
     editorPlayhead(playing ? s : -1);
     rack.cursor();
+    mix.cursor();
   }
   function play(flag) {
     if (!flag) {
@@ -589,6 +642,7 @@
   }
   function reset(p, title, modified, missing, plugins) {
     stop();
+    importing = false;
     bank = null;
     clipboard = null;
     undo = [];
@@ -627,6 +681,7 @@
     render();
   }
   function run(action) {
+    if (isAudio(track()) && ["copy", "paste", "clear", "duplicate", "rec"].includes(action)) return;
     switch (action) {
       case "open":
       case "import":
@@ -644,6 +699,15 @@
       case "trackRack":
         rack.open(track().uid);
         break;
+      case "mix":
+        mix.open();
+        break;
+      case "audioImport":
+        if (!window.checkMode && !importing && project.tracks.length < 32) {
+          releaseKeys();
+          post("audioImport");
+        }
+        break;
       case "fxClose":
         $("rack").close();
         break;
@@ -651,6 +715,8 @@
         play(!playing);
         break;
       case "wav":
+        if (!$("wav").disabled) mix.openExport();
+        break;
       case "midi":
       case "save":
         releaseKeys();
@@ -724,7 +790,9 @@
             ? confirm(
                 "Supprimer cette piste, ses notes et ses plugins ? Les plugins ne pourront pas être restaurés par l’annulation.",
               )
-            : !track().notes.length || confirm("Supprimer la piste et ses notes ?"))
+            : isAudio(track())
+              ? confirm("Supprimer cette piste audio du projet ?")
+              : !track().notes.length || confirm("Supprimer la piste et ses notes ?"))
         ) {
           releaseKeys();
           mutate(() => {
@@ -757,7 +825,7 @@
         break;
     }
   }
-  all("button[id]:not(#rack *)").forEach((b) => {
+  all("button[id]:not(#rack *,#mixDialog *,#exportDialog *)").forEach((b) => {
     b.onclick = () => run(b.id);
   });
   all("[data-mode]").forEach((b) => {
@@ -771,10 +839,20 @@
     });
   $("bars").onchange = () => {
     const length = clamp(Math.round(+$("bars").value) || project.bars, 1, 64);
+    if (project.tracks.some((t) => isAudio(t) && t.offset >= length * 16)) {
+      $("bars").value = project.bars;
+      return notify("Déplace d’abord les clips audio qui commencent après cette durée.", true);
+    }
     if (
       length < project.bars &&
-      project.tracks.some((t) => t.notes.some((n) => n.step + n.length > length * 16)) &&
-      !confirm("Raccourcir le projet effacera les notes au-delà de cette mesure. Continuer ?")
+      project.tracks.some(
+        (t) =>
+          (isAudio(t) && mix.audioEnd(t) > length * 16) ||
+          t.notes.some((n) => n.step + n.length > length * 16),
+      ) &&
+      !confirm(
+        "Les notes au-delà de la fin seront effacées et les clips audio s’arrêteront à la nouvelle durée. Continuer ?",
+      )
     ) {
       $("bars").value = project.bars;
       return;
@@ -819,7 +897,7 @@
     "KeyI",
   ];
   function keyDown(offset) {
-    if (activeKeys.has(offset)) return;
+    if (activeKeys.has(offset) || isAudio(track())) return;
     const pitch = playsDrum(track())
       ? pitches[track().instrument]
       : (track().instrument === "bass" ? 36 : 60) + offset;
@@ -873,7 +951,19 @@
     };
   }
   window.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || $("guide").open || $("rack").open) return;
+    if (
+      e.defaultPrevented ||
+      $("guide").open ||
+      $("rack").open ||
+      $("mixDialog").open ||
+      $("exportDialog").open
+    )
+      return;
+    if (e.key === "F10") {
+      e.preventDefault();
+      if (!e.repeat) run("mix");
+      return;
+    }
     if (e.key === "F9") {
       e.preventDefault();
       if (!e.repeat) run(e.shiftKey ? "fx" : "trackRack");
@@ -950,6 +1040,7 @@
     const m = e.data;
     if (m.type === "meter") {
       rack.health(m.missed);
+      mix.meter(m.loudness);
       position = m.step;
       if (!looping && playing && position >= project.bars * 16) play(false);
       drawHead();
@@ -974,9 +1065,41 @@
       if (before !== rack.instrument(track().uid)?.name) library();
     } else if (m.type === "catalog") {
       rack.catalog(m);
+    } else if (m.type === "importing") {
+      importing = true;
+      $("audioImport").disabled = true;
+      notify("Import audio en cours…");
+    } else if (m.type === "audioImported") {
+      importing = false;
+      if (project.tracks.length >= 32) return notify("32 pistes au maximum par projet.", true);
+      releaseKeys();
+      const t = {
+        ...trackFor("audio"),
+        name: m.name,
+        volume: 1,
+        media: m.media,
+        frames: m.frames,
+        peaks: m.peaks,
+        offset: 0,
+      };
+      mutate(() => {
+        project.tracks.push(t);
+        ensureUids(project.tracks);
+        mix.extend(t);
+        trackIndex = project.tracks.length - 1;
+        bar = 0;
+        mode = "piano";
+      });
+      reveal();
+      const cut = mix.audioEnd(t) > project.bars * 16;
+      if ($("mixDialog").open) mix.refresh();
+      notify(
+        cut ? "Audio ajouté · La lecture s’arrête à 64 mesures." : "Piste audio ajoutée · " + t.name,
+        cut,
+      );
     } else if (m.type === "exporting") {
       $("wav").disabled = true;
-      notify("Export WAV en cours…");
+      notify("Export audio en cours…");
     } else if (m.type === "wavError") {
       $("wav").disabled = false;
       notify(m.message, true);
@@ -992,7 +1115,7 @@
       const relink = !bank && project.tracks.some((t) => t.instrument === "sf2");
       for (const t of project.tracks) if (t.instrument === "sf2" && t.name === bank?.name) t.name = m.name;
       showBank(m);
-      if (!relink && track().instrument !== "sf2") assign("sf2");
+      if (!relink && !isAudio(track()) && track().instrument !== "sf2") assign("sf2");
       else {
         dirty = true;
         sync();
@@ -1006,11 +1129,14 @@
         name = m.name;
         render();
       }
-      notify("Enregistré · " + m.file);
+      notify(m.message || "Enregistré · " + m.file);
     } else if (m.type === "theme") changeTheme(m.light);
     else if (m.type === "error") {
+      importing = false;
+      $("audioImport").disabled = project.tracks.length >= 32;
       notify(m.message, true);
       if ($("rack").open) rack.error(m.message);
+      else if ($("mixDialog").open) mix.error(m.message);
     } else if (m.type === "bridge") {
       notify(m.message);
       alert(m.message);
@@ -1044,6 +1170,7 @@
       assert(!!document.querySelector(".ed-roll"), "Piano");
       switchMode("mixer");
       assert(document.querySelectorAll(".ed-strip").length === 8, "Console");
+      mix.check(assert);
       run("theme");
       assert(document.body.classList.contains("light"), "Thème");
       run("add");

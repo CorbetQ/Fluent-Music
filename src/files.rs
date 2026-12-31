@@ -20,7 +20,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
 pub fn parse(data: &[u8]) -> Result<Session, String> {
     let mut doc: Session =
         serde_json::from_slice(data).map_err(|e| format!("Projet illisible. {e}"))?;
-    if !(1..=2).contains(&doc.version) {
+    if !(1..=3).contains(&doc.version) {
         return Err("Version de projet non prise en charge.".into());
     }
     // Project data never grants permission to access a path on the computer.
@@ -39,6 +39,67 @@ pub fn parse(data: &[u8]) -> Result<Session, String> {
     }
     doc.project.validate()?;
     crate::model::validate_slots(&doc.slots, &doc.project)?;
+    Ok(doc)
+}
+// A portable session contains one PCM block per distinct media id in track order.
+// Only read this file. No path in the JSON is ever resolved to load audio.
+pub fn load(path: &Path) -> Result<Session, String> {
+    let mut file = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+    let mut tag = [0; 8];
+    let truncated = |_: std::io::Error| "Session audio incomplète.".to_owned();
+    file.read_exact(&mut tag).map_err(truncated)?;
+    if &tag != b"FLUENT03" {
+        let doc = parse(&read(path)?)?;
+        if doc.project.tracks.iter().any(|t| t.instrument == "audio") {
+            return Err("Audio intégré absent.".into());
+        }
+        return Ok(doc);
+    }
+    let mut buf = [0; 4];
+    file.read_exact(&mut buf).map_err(truncated)?;
+    let n = u32::from_le_bytes(buf) as usize;
+    if n > 16 * 1024 * 1024 {
+        return Err("Métadonnées trop volumineuses.".into());
+    }
+    let mut json = vec![0; n];
+    file.read_exact(&mut json).map_err(truncated)?;
+    let mut doc = parse(&json)?;
+    let mut clips = std::collections::HashMap::<String, Arc<Vec<f32>>>::new();
+    let mut total = 0;
+    for track in doc
+        .project
+        .tracks
+        .iter_mut()
+        .filter(|t| t.instrument == "audio")
+    {
+        let a = &mut track.audio;
+        let count = a.frames as usize * 2;
+        if let Some(existing) = clips.get(&a.media) {
+            if existing.len() != count {
+                return Err("Taille de clip incohérente.".into());
+            }
+            a.pcm = existing.clone();
+            continue;
+        }
+        total += count;
+        if total > crate::model::MAX_PROJECT_SAMPLES {
+            return Err("Projet supérieur à 512 Mio d’audio.".into());
+        }
+        let mut pcm = Vec::with_capacity(count);
+        for _ in 0..count {
+            file.read_exact(&mut buf).map_err(truncated)?;
+            let x = f32::from_le_bytes(buf);
+            if !(-16.0..=16.0).contains(&x) {
+                return Err("Échantillon audio invalide.".into());
+            }
+            pcm.push(x);
+        }
+        a.pcm = Arc::new(pcm);
+        clips.insert(a.media.clone(), a.pcm.clone());
+    }
+    if file.read(&mut buf).map_err(truncated)? != 0 {
+        return Err("Données de fin inattendues.".into());
+    }
     Ok(doc)
 }
 pub fn internal_bank() -> Result<Arc<SoundFont>, String> {
@@ -99,14 +160,51 @@ pub fn save(
     project.validate()?;
     crate::model::validate_slots(&slots, project)?;
     let session = Session {
-        version: 2,
+        version: 3,
         project: project.clone(),
         font,
         effect: None,
         slots,
     };
     write(path, |out| {
-        serde_json::to_writer(out, &session).map_err(|e| e.to_string())
+        let data = serde_json::to_vec(&session).map_err(|e| e.to_string())?;
+        if data.len() > 16 * 1024 * 1024 {
+            return Err("Métadonnées supérieures à 16 Mio.".into());
+        }
+        if !project.tracks.iter().any(|t| t.instrument == "audio") {
+            return out.write_all(&data).map_err(|e| e.to_string());
+        }
+        let mut saved = std::collections::HashMap::new();
+        let mut total = 0;
+        out.write_all(b"FLUENT03")
+            .and_then(|_| out.write_all(&(data.len() as u32).to_le_bytes()))
+            .and_then(|_| out.write_all(&data))
+            .map_err(|e| e.to_string())?;
+        for clip in project
+            .tracks
+            .iter()
+            .filter(|t| t.instrument == "audio")
+            .map(|t| &t.audio)
+        {
+            if clip.pcm.len() != clip.frames as usize * 2 {
+                return Err("Fichier audio manquant.".into());
+            }
+            if let Some(n) = saved.insert(&clip.media, clip.frames) {
+                if n != clip.frames {
+                    return Err("Longueur de clip incohérente.".into());
+                }
+                continue;
+            }
+            total += clip.pcm.len();
+            if total > crate::model::MAX_PROJECT_SAMPLES {
+                return Err("Projet supérieur à 512 Mio d’audio.".into());
+            }
+            for sample in clip.pcm.iter() {
+                out.write_all(&sample.to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     })
 }
 

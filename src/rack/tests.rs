@@ -21,6 +21,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let track = |uid| Track {
+            audio: Default::default(),
             uid,
             name: format!("Piste {uid}"),
             instrument: "keys".into(),
@@ -35,6 +36,8 @@ impl Bench {
         Self {
             rack: Rack::default(),
             project: Project {
+                mix: Default::default(),
+                mastering: Default::default(),
                 bars: 2,
                 bpm: 120.,
                 master: 1.,
@@ -55,7 +58,7 @@ impl Bench {
             let Command::Router(router) = cmd else {
                 panic!("Unexpected audio command")
             };
-            self.router = router;
+            self.router = router.live_mode().then_some(router);
         }
     }
 
@@ -63,7 +66,7 @@ impl Bench {
         self.rack.reset(&self.output, slots);
         assert!(matches!(
             self.commands.try_recv(),
-            Ok(Command::Router(None))
+            Ok(Command::Router(router)) if !router.live_mode()
         ));
         self.router = None;
         assert!(self.commands.try_recv().is_err());
@@ -115,7 +118,7 @@ impl Bench {
         let bytes = files::read(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         let doc = files::parse(&bytes).unwrap();
-        assert_eq!(doc.version, 2);
+        assert_eq!(doc.version, 3);
         assert_eq!(doc.project, self.project);
         assert_eq!(json!(doc.slots), json!(slots));
         let serialized: Value = serde_json::from_slice(&bytes).unwrap();
@@ -141,7 +144,7 @@ impl Bench {
             .command(&self.output, &self.project, &msg, Some(path))
             .unwrap();
         assert_eq!(loading["loading"], true);
-        assert!(self.rack.export().is_err());
+        assert!(self.rack.export(false).is_err());
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(result) = self.rack.poll(&self.output) {
@@ -196,13 +199,13 @@ fn restored_rack_never_executes_saved_names_and_requires_bypass_for_export() {
     b.edit(curve(1));
     b.edit(json!({"type":"pluginSet","id":2,"enabled":false,"mix":37}));
     b.roundtrip();
-    assert!(b.rack.export().is_err());
+    assert!(b.rack.export(false).is_err());
     b.reject(json!({"type":"pluginEdit","id":1}));
     b.edit(json!({"type":"pluginSet","id":1,"mix":0}));
-    assert!(b.rack.export().unwrap().is_empty());
+    assert!(b.rack.export(false).unwrap().is_empty());
     b.edit(json!({"type":"pluginSet","id":2,"enabled":true}));
     assert_eq!(b.rack.saved()[1].wet(), 0.37);
-    assert!(b.rack.export().is_err());
+    assert!(b.rack.export(false).is_err());
     assert!(b.router.is_none());
 }
 
@@ -278,7 +281,7 @@ fn cancelling_an_inflight_connection_discards_late_replies() {
             instrument: false,
             result,
         });
-        assert!(b.rack.export().is_err());
+        assert!(b.rack.export(false).is_err());
         b.reject(json!({"type":"pluginAdd","bus":PAD}));
         if link {
             b.rack
@@ -335,24 +338,24 @@ fn x64_fixtures_add_reorder_save_relink_bypass_and_remove() {
     b.edit(curve(1));
     b.edit(json!({"type":"pluginSet","id":2,"mix":60,"enabled":false}));
     let saved = b.rack.saved();
-    let export = b.rack.export().unwrap();
+    let export = b.rack.export(false).unwrap();
     assert_eq!(export.iter().map(|(s, _)| s.id).collect::<Vec<_>>(), [3, 1]);
     assert!(export.iter().all(|(_, p)| p.is_absolute()));
     b.roundtrip();
-    assert!(b.rack.export().is_err());
+    assert!(b.rack.export(false).is_err());
     let link = |id| json!({"type":"pluginLink","id":id});
     let wrong = b.load(link(1), "test.clap");
     assert!(wrong["error"].is_string());
     assert!(b.router.is_none());
     assert_eq!(json!(b.rack.saved()), json!(saved));
     b.connect(link(1), "test.vst3");
-    assert!(b.rack.export().is_err());
+    assert!(b.rack.export(false).is_err());
     b.connect(link(3), "test.vst3");
-    assert_eq!(b.rack.export().unwrap().len(), 2);
+    assert_eq!(b.rack.export(false).unwrap().len(), 2);
     b.connect(link(2), "test.clap");
     assert_eq!(json!(b.rack.saved()), json!(saved));
     b.edit(json!({"type":"pluginSet","id":2,"enabled":true}));
-    let export = b.rack.export().unwrap();
+    let export = b.rack.export(false).unwrap();
     assert_eq!(export[1].0.wet(), 0.6);
     assert_eq!(
         export[2]
@@ -389,7 +392,7 @@ fn x64_fixtures_failed_instrument_can_be_reconnected_without_losing_automation()
         .unwrap()
         .failed
         .store(true, Relaxed);
-    assert!(b.rack.export().is_err());
+    assert!(b.rack.export(false).is_err());
     let interrupted = b.rack.poll(&b.output).unwrap();
     assert!(interrupted["error"].is_string());
     assert_eq!(interrupted["slots"][0]["connected"], false);
@@ -397,5 +400,5 @@ fn x64_fixtures_failed_instrument_can_be_reconnected_without_losing_automation()
     assert!(b.router.is_none());
     b.connect(json!({"type":"pluginLink","id":1}), "test.clap");
     assert_eq!(json!(b.rack.saved()), json!(before));
-    assert_eq!(b.rack.export().unwrap().len(), 1);
+    assert_eq!(b.rack.export(false).unwrap().len(), 1);
 }

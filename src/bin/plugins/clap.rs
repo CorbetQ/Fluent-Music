@@ -456,7 +456,7 @@ impl Instance {
             name: c"Fluent Music".as_ptr(),
             vendor: c"Fluent Music".as_ptr(),
             url: c"".as_ptr(),
-            host_version: c"0.3.0".as_ptr(),
+            host_version: c"0.4.0".as_ptr(),
             extension: host_extension,
             request_restart,
             request_process,
